@@ -1,0 +1,137 @@
+package app.isobar.weather
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.*
+import java.time.*
+import kotlin.math.roundToInt
+import org.shredzone.commons.suncalc.MoonIllumination
+import org.shredzone.commons.suncalc.MoonTimes
+
+enum class Feature(val title:String) {
+    ZERO("Линия замерзания воды"), NIGHT("Затемнять ночные часы"), FEELS("Пунктир «Ощущается»"),
+    HISTORY("Сравнение с предыдущими сутками"), TREND("Изменение давления за 3, 6 и 12 ч"),
+    ZOOM("Масштаб двумя пальцами"), WIDE("На весь экран при повороте"),
+    LUNAR("Фаза, восход и заход Луны"), DAY("Изменение длины дня"),
+    SNOW("Высота снега"), SOIL("Температура поверхности почвы"), UV("УФ-индекс"),
+    AIR("Качество воздуха · AQI, PM2.5 и PM10"), POLLEN("Пыльца растений"),
+    KP("Kp и магнитные бури"), QUAKES("Землетрясения за сутки"),
+    MAP("Карта погоды")
+}
+
+data class Features(
+    val enabled:Set<Feature> = setOf(Feature.ZERO),
+    val tabs:List<Metric> = Metric.entries.take(5),
+    val stacked:List<Metric> = emptyList(),
+    val tall:Set<Metric> = emptySet(),
+    val layers:Set<MapLayer> = MapLayer.entries.toSet()
+) {
+    operator fun contains(f:Feature)=f in enabled
+    fun encode()=listOf(enabled,tabs,stacked,tall,layers).joinToString("|") { it.joinToString(",") }
+    companion object {
+        fun decode(raw:String?):Features {
+            val parts=raw?.split('|')?.takeIf { it.size==5 } ?: return Features()
+            fun <T:Enum<T>> read(i:Int,values:List<T>)=parts[i].split(',').mapNotNull { name ->
+                values.firstOrNull { it.name==name }
+            }.distinct()
+            val tabs=read(1,Metric.entries)
+            return Features(read(0,Feature.entries).toSet(),(listOf(Metric.TEMP)+tabs).distinct(),
+                read(2,Metric.entries).filter { it in tabs },read(3,Metric.entries).toSet(),
+                read(4,MapLayer.entries).toSet())
+        }
+    }
+}
+
+private fun <T> Set<T>.flip(value:T)=if(value in this) this-value else this+value
+
+@Composable
+fun FeaturePanel(section:Int,f:Features,change:(Features)->Unit) {
+    val c=MaterialTheme.colorScheme
+    fun switch(item:Feature)=change(f.copy(enabled=f.enabled.flip(item)))
+    @Composable fun hint(s:String)=Text(s,color=c.onSurfaceVariant,fontSize=13.sp,lineHeight=17.sp)
+    @Composable fun switches(items:List<Feature>) {
+        items.forEach { item -> Toggle(item.title,item in f) { switch(item) } }
+    }
+    when(section) {
+        4 -> {
+            switches(Feature.entries.takeWhile { it!=Feature.LUNAR })
+            hint("Выберите вкладки графиков. Закреплённые графики видны вместе с основным и используют один курсор. Линия Луны показывает долю освещённого диска.")
+            Metric.entries.forEach { m ->
+                val visible=m in f.tabs
+                val pinned=m in f.stacked
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    Checkbox(visible,{ show ->
+                        change(if(show) f.copy(tabs=f.tabs+m) else f.copy(tabs=f.tabs-m,stacked=f.stacked-m))
+                    },enabled=m!=Metric.TEMP)
+                    Text(if(m==Metric.TEMP) "Температура" else m.label,Modifier.weight(1f),color=c.onSurface,fontSize=14.sp)
+                    if(visible) TextButton({
+                        change(f.copy(stacked=if(pinned) f.stacked-m else f.stacked+m))
+                    }) { Text(if(pinned) "Открепить" else "Закрепить") }
+                }
+            }
+            if(f.stacked.isNotEmpty()) hint("Порядок и высота закреплённых графиков")
+            f.stacked.forEachIndexed { i,m ->
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    Text(m.label,Modifier.weight(1f),color=c.onSurface,fontSize=14.sp)
+                    TextButton({change(f.copy(tall=f.tall.flip(m)))}) { Text(if(m in f.tall) "Высокий" else "Низкий") }
+                    listOf(-1,1).forEach { dir ->
+                        IconButton({ change(f.copy(stacked=f.stacked.toMutableList().apply { add(i+dir,removeAt(i)) })) },
+                            enabled=i+dir in f.stacked.indices) { Text(if(dir<0) "↑" else "↓",fontSize=22.sp) }
+                    }
+                }
+            }
+        }
+        5 -> {
+            hint("Под графиками · для выбранного времени")
+            switches(Feature.entries.subList(Feature.LUNAR.ordinal,Feature.AIR.ordinal))
+            hint("Дополнительные запросы: воздух и пыльца — Open-Meteo CAMS по координатам города, Kp — NOAA, землетрясения — USGS. Доступность зависит от региона.")
+            switches(listOf(Feature.AIR,Feature.POLLEN,Feature.KP,Feature.QUAKES))
+        }
+        6 -> {
+            Toggle(Feature.MAP.title,Feature.MAP in f) {switch(Feature.MAP)}
+            hint("При открытии карты видимая область передаётся OpenStreetMap и Open-Meteo, для радара — RainViewer. Выберите доступные слои.")
+            MapLayer.entries.forEach { l ->
+                Toggle(l.title,l in f.layers) { change(f.copy(layers=f.layers.flip(l))) }
+            }
+            if(f.layers.isEmpty()) hint("Все слои выключены. Кнопка карты скрыта.")
+        }
+    }
+}
+
+data class MoonLight(val percent:Int,val phase:String)
+fun moonLight(t:ZonedDateTime):MoonLight {
+    val light=MoonIllumination.compute().on(t).execute()
+    val phase=when {
+        light.fraction<0.01 -> "Новолуние"
+        light.fraction>0.99 -> "Полнолуние"
+        light.phase<0 -> "Растущая"
+        else -> "Убывающая"
+    }
+    return MoonLight((light.fraction*100).roundToInt(),phase)
+}
+
+fun lunarSummary(time:ZonedDateTime,city:City):String {
+    val start=time.toLocalDate().atStartOfDay(time.zone)
+    val events=MoonTimes.compute().on(start).at(city.lat,city.lon)
+        .limit(Duration.between(start,start.plusDays(1))).execute()
+    fun clock(t:ZonedDateTime?)=t?.toLocalTime()?.withSecond(0)?.withNano(0)?.toString() ?: "—"
+    val m=moonLight(time)
+    return "${m.phase} · ${m.percent}%\n↑ ${clock(events.rise)}     ↓ ${clock(events.set)}"
+}
+
+fun Forecast.pressureDelta(t:ZonedDateTime,hours:Int,u:Units):Int? {
+    val now=t.withMinute(0).withSecond(0).withNano(0).toEpochSecond()
+    val a=byTime[now]?.pressureHpa ?: return null
+    val b=byTime[now-3600L*hours]?.pressureHpa ?: return null
+    return ((a-b)*if(u.hpa) 1.0 else 0.75006168).roundToInt()
+}
+
+fun Weather.isNight():Boolean {
+    val rise=sun?.rise ?: return sun?.minutes==0
+    val set=sun.set ?: return sun.minutes==0
+    val h=time.toLocalTime()
+    return if(rise<set) h<rise || h>=set else h>=set && h<rise
+}

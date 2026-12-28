@@ -7,6 +7,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -22,7 +24,26 @@ fun AlertDialogContent(model: ScreenModel,data: Forecast?,rules: Rules,units: Un
     var draft by remember { mutableStateOf(rules) }
     var enabled by remember { mutableStateOf(prefs.getBoolean("alerts",false)) }
     var error by remember { mutableStateOf("") }
-    val warnings=remember(data,draft) { data?.warnings(draft).orEmpty() }
+    var editing by remember { mutableStateOf(false) }
+    var active by remember { mutableStateOf(rules) }
+    val warnings=remember(data,active) { data?.warnings(active).orEmpty() }
+    if(!editing) {
+        AlertDialog(onDismissRequest=close,containerColor=colors.surface,
+            title={ Row(verticalAlignment=Alignment.CenterVertically) {
+                Text("Предупреждения",Modifier.weight(1f),fontSize=19.sp)
+                IconButton({ draft=active; error=""; enabled=prefs.getBoolean("alerts",false); editing=true }) {
+                    Icon(Icons.Default.Settings,"Настройки предупреждений",tint=colors.primary)
+                }
+            } },
+            text={ Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                if(data==null) Text("Прогноз недоступен")
+                else {
+                    if(warnings.isEmpty()) Text(if(active.levels.none { it>=0 }) "Предупреждения выключены" else "По доступным данным предупреждений нет.")
+                    warnings.forEach { HorizontalDivider(); Text(it.text(units),color=colors.onSurface) }
+                }
+            } },confirmButton={ TextButton(close) { Text("Закрыть") } })
+        return
+    }
     fun commit() {
         if(!model.demoMode) {
             if(enabled && !context.alertAccess()) {
@@ -35,21 +56,18 @@ fun AlertDialogContent(model: ScreenModel,data: Forecast?,rules: Rules,units: Un
             }
             prefs.edit().putString("rules",draft.encode()).putBoolean("alerts",enabled).apply()
             save(draft)
-        } else close()
+        }
+        active=draft
+        editing=false
     }
     val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         if(it) commit() else error="Разрешение не получено. Можно оставить только сводку в приложении."
     }
-    AlertDialog(onDismissRequest=close,containerColor=colors.surface,
-        title={ Text("Предупреждения",fontSize=21.sp) },
+    AlertDialog(onDismissRequest={editing=false},containerColor=colors.surface,
+        title={ Text("Пороги и уведомления",fontSize=21.sp) },
         text={
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(6.dp)) {
-                Text(if(model.demoMode) "Демопрогноз · 24 часа" else "${model.city.name} · ${model.selectedModel.label} · 24 часа",
-                    color=colors.primary)
-                if(data!=null) Text("От ${data.now.format("dd.MM HH:mm")} по времени города. Указаны начало и пик за сутки.",fontSize=13.sp)
-                if(data==null) Text("Прогноз недоступен")
-                else if(warnings.isEmpty()) Text("По доступным данным совпадений нет.")
-                warnings.forEach { Text(it.text(units),color=colors.onSurface) }
+                if(model.demoMode) Text("Только до закрытия окна")
                 HorizontalDivider()
                 if(!model.demoMode) {
                     Row(verticalAlignment=Alignment.CenterVertically) {
@@ -71,7 +89,7 @@ fun AlertDialogContent(model: ScreenModel,data: Forecast?,rules: Rules,units: Un
                 Text("Температура — до порога включительно, осадки и ветер — от порога. Расчёт по прогнозу, без официальных экстренных оповещений.",fontSize=13.sp)
             }
         },
-        dismissButton={ if(!model.demoMode) TextButton(close) { Text("Отмена") } },
+        dismissButton={ TextButton({editing=false}) { Text("Отмена") } },
         confirmButton={
             Column {
                 if(error.isNotEmpty()) Text(error,color=colors.error,fontSize=13.sp)
@@ -80,7 +98,7 @@ fun AlertDialogContent(model: ScreenModel,data: Forecast?,rules: Rules,units: Un
                         permission.launch(Manifest.permission.POST_NOTIFICATIONS)
                     else commit()
                 },enabled=model.demoMode || !enabled || draft.levels.any { it>=0 }) {
-                    Text(if(model.demoMode) "Закрыть" else "Сохранить")
+                    Text(if(model.demoMode) "Применить" else "Сохранить")
                 }
             }
         })

@@ -73,7 +73,7 @@ fun DrawScope.symbol(w: Weather, center: Offset, width: Float, daily: Boolean = 
     val cloud = Color(0xffa6c6e7)
     if (code < 3) {
         val origin = if (code == 0) center else p(9f,9f)
-        if (!daily && w.time.hour !in 7..18) {
+        if (!daily && (if(w.sun!=null) w.isNight() else w.time.hour !in 7..18)) {
             val moon = Path().apply {
                 moveTo(0f,-8*s); cubicTo(-13*s,-6*s,-6*s,14*s,9*s,5*s)
                 cubicTo(1*s,6*s,-2*s,-2*s,0f,-8*s)
@@ -114,19 +114,24 @@ fun Options.plotRows(metric: Metric) = order.filter {
 @Composable
 fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Metric, ink: Color, faint: Color,
          accent: Color, compact: Boolean, overlay: List<Slot?>, overlayColor: Color,
-         refresh: (() -> Unit)?, choose: (Int) -> Unit) {
+         refresh: (() -> Unit)?, features:Features, small:Boolean=false,
+         zoom:((Int)->Unit)?=null,choose: (Int) -> Unit) {
     if (slots.isEmpty()) return
-    val rows = options.plotRows(metric)
+    val rows = if(small) emptyList() else options.plotRows(metric)
     val n = slots.size
     val double = options.mode in listOf(Mode.DOUBLE,Mode.SMALL,Mode.HALF)
     val temperature = metric==Metric.TEMP
     val bars = metric==Metric.RAIN
-    val rain = !bars && options.on(2) && slots.any { it.w.mm != 0.0 }
+    val rain = !small && !bars && options.on(2) && slots.any { it.w.mm != 0.0 }
     val style=options.style
     val units=style.units
     val values = remember(slots,metric,units) { slots.map { units.lines(metric,it) } }
     val extra = remember(overlay,metric,units) { overlay.map { s -> s?.let { units.lines(metric,it) } ?: (null to null) } }
-    val numbers=remember(values,extra) { (values+extra).flatMap { listOfNotNull(it.first,it.second) } }
+    val feels=remember(slots,temperature,units,features) {
+        if(temperature && Feature.FEELS in features) slots.map { units.temp(it.w.feels) to units.temp(it.feelsNight) }
+        else emptyList()
+    }
+    val numbers=remember(values,extra,feels) { (values+extra+feels).flatMap { listOfNotNull(it.first,it.second) } }
     val ticks=remember(slots) {
         val longPeriod=slots.none { it.day } && slots.sumOf { it.span }>24
         slots.map { slot ->
@@ -136,7 +141,9 @@ fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Metric, ink
         }
     }
     val nextChoose by rememberUpdatedState(choose)
-    val reduction = (if (compact) 85 else if (bars) 63 else 38) - style.height
+    val nextZoom by rememberUpdatedState(zoom)
+    val reduction = if(small) (if(metric in features.tall) 70 else 114) else
+        (if (compact) 85 else if (bars) 63 else 38) - style.height
     val rowHeight = if(compact || bars) 30 else 33
     Canvas(Modifier.fillMaxWidth().height((275 - reduction + rows.size*rowHeight + if (rain) 60 else 0).dp)
         .verticalSwipe(refresh).pointerInput(n) {
@@ -144,14 +151,28 @@ fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Metric, ink
                 val down = awaitFirstDown()
                 fun select(x: Float) = nextChoose((x*n/size.width).toInt().coerceIn(0,n-1))
                 var locked = false
+                var scale=1f
+                var pinch=false
                 do {
-                    val change = awaitPointerEvent().changes.first()
+                    val event=awaitPointerEvent()
+                    if(event.changes.size>1 || pinch) {
+                        pinch=true
+                        scale*=event.calculateZoom()
+                        event.changes.forEach { it.consume() }
+                        if(event.changes.none { it.pressed }) {
+                            if(scale>1.2f || scale<.82f) nextZoom?.invoke(if(scale>1) -1 else 1)
+                            break
+                        }
+                        continue
+                    }
+                    val change = event.changes.first()
                     val distance = change.position-down.position
                     if (!locked && abs(distance.y)>viewConfiguration.touchSlop && abs(distance.y)>abs(distance.x)) break
                     if (abs(distance.x)>viewConfiguration.touchSlop) locked = true
                     if (locked) { change.consume(); select(change.position.x) }
                     else if (!change.pressed && !change.isConsumed) select(change.position.x)
-                } while (change.pressed)
+                    if(!change.pressed) break
+                } while (true)
             }
         }) {
         val d = density
@@ -181,6 +202,12 @@ fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Metric, ink
         val top = 34*d
         val bottom = (190-reduction)*d
         val line = faint.copy(alpha=.16f)
+        if(Feature.NIGHT in features) slots.forEachIndexed { i,s ->
+            if(!s.day) repeat(s.span) { h ->
+                if(s.w.copy(time=s.w.time.plusHours(h.toLong())).isNight())
+                    drawRect(Color(0xff5268ba).copy(alpha=.18f),Offset((i+h.toFloat()/s.span)*cell,0f),Size(cell/s.span,size.height))
+            }
+        }
         if(options.on(11)) slots.forEachIndexed { i,s ->
             if(s.w.time.dayOfWeek.value>=6)
                 drawRect(Color(0xffed995d).copy(alpha=.09f),Offset(i*cell,0f),Size(cell,size.height))
@@ -200,7 +227,7 @@ fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Metric, ink
             drawLine(line,Offset(0f,yy),Offset(size.width,yy),.6f*d)
         }
         val freezing=units.temp(0.0)!!
-        if (temperature && low<freezing && high>freezing) drawLine(faint, Offset(0f,y(freezing)),Offset(size.width,y(freezing)),d,
+        if (temperature && Feature.ZERO in features && freezing in low..high && numbers.isNotEmpty()) drawLine(faint, Offset(0f,y(freezing)),Offset(size.width,y(freezing)),d,
             pathEffect=PathEffect.dashPathEffect(floatArrayOf(4*d,5*d)))
         val palette=palette(style.palette,ink.luminance()>.5f)
         val blue = palette.night
@@ -225,7 +252,7 @@ fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Metric, ink
             drawPath(path,color,style=Stroke(if(dashed) 1.5f*d else style.stroke*d,cap=StrokeCap.Round,join=StrokeJoin.Round,
                 pathEffect=if(dashed) PathEffect.dashPathEffect(floatArrayOf(4*d,4*d)) else null))
         }
-        fun curves(data: List<Pair<Int?,Int?>>, dashed: Boolean) {
+        fun curves(data: List<Pair<Int?,Int?>>, dashed: Boolean, tint:Color=overlayColor) {
             val single = mutableListOf<Offset?>()
             val nights = mutableListOf<Offset?>()
             val offset = when (options.mode) { Mode.DOUBLE -> 0f; Mode.SMALL -> .125f; else -> .25f }
@@ -236,11 +263,12 @@ fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Metric, ink
                 if (dayPair || metric==Metric.WIND)
                     (if (double || !temperature) nights else single).add(other?.let { Offset(cx(i)+shift,y(it)) })
             }
-            series(single,if(dashed) overlayColor else accent,dashed)
-            series(nights,if(dashed) overlayColor.copy(alpha=.5f) else secondary,dashed)
+            series(single,if(dashed) tint else accent,dashed)
+            series(nights,if(dashed) tint.copy(alpha=.6f) else secondary,dashed)
         }
         if(!bars) {
             curves(values,false)
+            if(feels.isNotEmpty()) curves(feels,true,palette.gust)
             if(extra.isNotEmpty()) curves(extra,true)
         }
         val rainSlots=if(bars) slots+overlay.filterNotNull() else slots
@@ -248,7 +276,7 @@ fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Metric, ink
         val maxRain = max(if(bars) .1 else 1.0,peak ?: 0.0)
         val dry = bars && rainSlots.all { it.w.mm==0.0 }
         if (dry || (bars && peak==null) || (!bars && numbers.isEmpty())) {
-            text(if(dry) "Без осадков" else "Нет данных",size.width/2,(top+bottom)/2,
+            text(if(dry) "0 ${units.rainLabel}" else "Нет данных",size.width/2,(top+bottom)/2,
                 faint,16f,size.width)
         }
         val rowTop = (220 - reduction + if (rain) 60 else 0)*d

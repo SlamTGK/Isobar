@@ -37,6 +37,28 @@ data class Units(
         Metric.WIND -> speed(slot.w.speed) to speed(slot.w.gust)
         Metric.HUMIDITY -> slot.w.humidity to null
         Metric.RAIN -> null to null
+        Metric.CLOUDS -> slot.w.clouds to null
+        Metric.UV -> slot.w.uv to null
+        Metric.DEW -> temp(slot.w.dew) to null
+        Metric.VISIBILITY -> slot.w.visibilityM?.let { (it / if(miles) 1609.344 else 1000.0).roundToInt() } to null
+        Metric.SNOW -> slot.w.snowCm?.roundToInt() to null
+        Metric.SOIL -> temp(slot.w.soil) to null
+        Metric.MOON -> moonLight(slot.w.time).percent to null
+    }
+
+    fun reading(metric:Metric,slot:Slot):String {
+        val w=slot.w
+        return when(metric) {
+            Metric.TEMP -> temp(w.temp).deg() + if(slot.day) " / ${temp(slot.night).deg()}" else ""
+            Metric.WIND -> "${speed(w.speed).number()} / ${speed(w.gust).number()} ${wind.label}"
+            Metric.RAIN -> rainText(w.mm)+(w.chance?.let { " / $it%" } ?: "")
+            Metric.PRESSURE -> pressureText(w)
+            Metric.VISIBILITY -> visibility(w.visibilityM)
+            Metric.UV -> w.uv.number()
+            Metric.SNOW -> w.snowCm?.let { String.format(ru,"%.1f см",it) } ?: "—"
+            Metric.DEW,Metric.SOIL -> lines(metric,slot).first.deg()
+            else -> lines(metric,slot).first?.let { "$it%" } ?: "—"
+        }
     }
 }
 

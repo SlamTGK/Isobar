@@ -1,4 +1,4 @@
-# Проверка перед выпуском 1.0
+# Проверка перед выпуском
 
 1. В чистой копии проекта с JDK 17 и Android SDK 35 запустить `sh gradlew testDebugUnitTest lintDebug assembleDebug assembleRelease`. Для Windows использовать `.\gradlew.bat` вместо `sh gradlew`.
 2. Проверить отчёты `app/build/reports/tests/testDebugUnitTest/index.html` и `app/build/reports/lint-results-debug.html`. В GitHub Actions эти задачи запускаются на push и pull request.

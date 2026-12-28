@@ -41,7 +41,7 @@ interface WeatherSource {
 }
 
 object OpenMeteo : WeatherSource {
-    private fun get(url: String): String {
+    internal fun get(url: String): String {
         val connection = URL(url).openConnection() as HttpURLConnection
         connection.connectTimeout = 8000
         connection.readTimeout = 12000
@@ -63,10 +63,10 @@ object OpenMeteo : WeatherSource {
     override fun fetch(city: City, model: ForecastModel): String {
         val fields = "temperature_2m,apparent_temperature,weather_code,wind_speed_10m," +
             "wind_direction_10m,relative_humidity_2m,precipitation,cloud_cover," +
-            "surface_pressure,wind_gusts_10m,dew_point_2m,visibility"
+            "surface_pressure,wind_gusts_10m,dew_point_2m,visibility,snow_depth,soil_temperature_0cm"
         return get("https://api.open-meteo.com/v1/forecast?latitude=${city.lat}&longitude=${city.lon}" +
             "&current=$fields,uv_index&hourly=$fields,precipitation_probability,uv_index" +
-            "&daily=sunrise,sunset,daylight_duration" +
+            "&daily=sunrise,sunset,daylight_duration&past_days=2" +
             "&timezone=auto&wind_speed_unit=ms&forecast_days=16&timeformat=unixtime&models=${model.api}")
     }
 
@@ -99,7 +99,7 @@ object OpenMeteo : WeatherSource {
                 n("wind_direction_10m"), n("relative_humidity_2m"), value("precipitation"),
                 n("precipitation_probability"), n("cloud_cover"), n("uv_index"),
                 value("surface_pressure"), value("wind_gusts_10m"), value("dew_point_2m"),
-                n("visibility"), sunlight[time.toLocalDate()])
+                n("visibility"), sunlight[time.toLocalDate()],value("snow_depth")?.times(100),value("soil_temperature_0cm"))
         }
         val h = json.getJSONObject("hourly")
         val hours = List(h.getJSONArray("time").length()) { read(h, it) }
@@ -264,7 +264,7 @@ class ScreenModel(app: Application) : AndroidViewModel(app) {
                         reports[mode]?.takeIf { city.key==place.key } ?: cached(mode.suffix(place))
                     if (saved!=null) {
                         display(place,saved,mode)
-                        if (saved.forecast.now.sun!=null && saved.fresh()) return@launch
+                        if (saved.forecast.now.sun!=null && saved.raw.contains("\"snow_depth\"") && saved.fresh()) return@launch
                     }
                 }
                 display(place,download(place,mode),mode)

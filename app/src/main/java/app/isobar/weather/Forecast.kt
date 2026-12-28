@@ -11,7 +11,8 @@ data class Weather(
     val speed: Double?, val direction: Int?, val humidity: Int?, val mm: Double?,
     val chance: Int?, val clouds: Int?, val uv: Int?,
     val pressureHpa: Double? = null, val gust: Double? = null, val dew: Double? = null,
-    val visibilityM: Int? = null, val sun: Daylight? = null
+    val visibilityM: Int? = null, val sun: Daylight? = null,
+    val snowCm:Double?=null, val soil:Double?=null
 ) {
     val pressureMm: Int? get() = pressureHpa?.let { (it * 0.75006168).roundToInt() }
 }
@@ -20,9 +21,12 @@ data class Forecast(val now: Weather, val hours: List<Weather>) {
     internal val byTime by lazy { hours.associateBy { it.time.toEpochSecond() } }
     internal val byDate by lazy { hours.groupBy { it.time.toLocalDate() } }
 }
-data class Slot(val w: Weather, val day: Boolean = false, val night: Double? = null, val span: Int = 1)
+data class Slot(val w: Weather, val day: Boolean = false, val night: Double? = null, val span: Int = 1,
+                val feelsNight:Double?=null)
 enum class Metric(val label: String) {
-    TEMP("°C"), PRESSURE("Давление"), WIND("Ветер"), HUMIDITY("Влажность"), RAIN("Осадки");
+    TEMP("°C"), PRESSURE("Давление"), WIND("Ветер"), HUMIDITY("Влажность"), RAIN("Осадки"),
+    CLOUDS("Облачность"), UV("УФ-индекс"), DEW("Точка росы"), VISIBILITY("Видимость"),
+    SNOW("Снежный покров"), SOIL("Температура почвы"), MOON("Луна · освещённость");
 
     fun lines(slot: Slot) = Units().lines(this,slot)
 }
@@ -39,6 +43,18 @@ fun Slot.sameInterval(other: Slot) = day==other.day && if(day)
 else span==other.span && w.time.toInstant()==other.w.time.toInstant()
 
 fun List<Slot>.align(other: List<Slot>) = map { target -> other.find(target::sameInterval) }
+
+fun Forecast.today(step:Int):List<Slot> {
+    val start=now.time.toLocalDate().atStartOfDay(now.time.zone)
+    val length=java.time.Duration.between(start,start.plusDays(1)).toHours().toInt()
+    return copy(now=now.copy(time=start)).timeline(true,Mode.SINGLE,step,length)
+}
+
+fun Forecast.previous(slot:Slot):Slot? {
+    val t=slot.w.time.minusDays(1)
+    if(t.hour!=slot.w.time.hour) return null
+    return interval(t,slot.span,byTime[t.toEpochSecond()] ?: return null)
+}
 
 // Open-Meteo timestamps precipitation at the end of each preceding hour.
 private fun Forecast.interval(start: ZonedDateTime, count: Int, sample: Weather): Slot {
@@ -91,11 +107,12 @@ fun Forecast.timeline(hourly: Boolean, mode: Mode, step: Int, period: Int = if (
             byDate[date.plusDays(1)].orEmpty().filter { it.time.hour<6 }
         val noon = day.minByOrNull { abs(it.time.hour - 12) } ?: samples.first()
         val wind = day.maxByOrNull { it.speed ?: -1.0 } ?: noon
-        val w = noon.copy(temp = day.mapNotNull { it.temp }.maxOrNull(),
+        val w = noon.copy(temp = day.mapNotNull { it.temp }.maxOrNull(),feels=day.mapNotNull { it.feels }.maxOrNull(),
             gust = day.mapNotNull { it.gust }.maxOrNull(),
             speed = wind.speed, direction = wind.direction, uv = day.mapNotNull { it.uv }.maxOrNull())
         val count = java.time.Duration.between(midnight, date.plusDays(1).atStartOfDay(t.zone)).toHours().toInt()
-        slots.add(interval(midnight, count, w).copy(day = true, night = night.mapNotNull { it.temp }.minOrNull()))
+        slots.add(interval(midnight, count, w).copy(day = true, night = night.mapNotNull { it.temp }.minOrNull(),
+            feelsNight=night.mapNotNull { it.feels }.minOrNull()))
     }
     return slots
 }
@@ -112,7 +129,8 @@ fun demo(): Forecast {
             if (rain > 0) (if (temp < 0) 73 else 61) else d % 4,
             2.0 + i % 6, i * 17 % 360, 68 + i % 22, rain, if (rain > 0) 75 else 5, d * 21 % 100, 2,
             1012 + 9 * sin(i / 18.0), 6.0 + i % 6, temp - 3.0, if (rain>0) 3300 else 18000,
-            Daylight(LocalTime.of(8,30-d), LocalTime.of(16,5+d), 455+2*d))
+            Daylight(LocalTime.of(8,30-d), LocalTime.of(16,5+d), 455+2*d),5.0+d,temp-1.0)
     }
-    return Forecast(hours[ZonedDateTime.now().hour], hours)
+    val yesterday=hours.take(24).map { it.copy(time=it.time.minusDays(1),temp=it.temp?.plus(3)) }
+    return Forecast(hours[ZonedDateTime.now().hour], yesterday+hours)
 }
