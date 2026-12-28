@@ -11,6 +11,10 @@ build/
 *.jks
 *.keystore
 *.p12
+*.pfx
+*.dpapi
+*.apk.sha256
+*.idsig
 *.pem
 *.key
 key.properties
