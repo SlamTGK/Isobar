@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 300" width="1080" height="300" role="img" aria-labelledby="title">
+  <title id="title">Изобара — пример графика дневной и ночной температуры за неделю</title>
+  <rect width="1080" height="300" rx="26" fill="#0b1a2c"/>
+  <g font-family="DejaVu Sans,Arial,sans-serif">
+    <circle cx="104" cy="62" r="17" fill="#ffc56a"/>
+    <g stroke="#75e7d1" stroke-width="7" stroke-linecap="round" fill="none">
+      <path d="M49 99C69 99 69 66 88 89S114 112 136 80M56 118C81 86 88 143 125 112"/>
+    </g>
+    <text x="46" y="195" font-size="61" font-weight="bold" fill="#f0f6ff">Изобара</text>
+    <text x="50" y="239" fill="#a9bfd8" font-size="24">Погода для Android</text>
+    <rect x="402" y="33" width="634" height="234" rx="18" fill="#122840"/>
+    <rect x="846" y="33" width="180" height="234" rx="12" fill="#ffc56a" opacity=".06"/>
+    <path stroke="#aac5e5" opacity=".13" d="M488 43V256M578 43V256M668 43V256M758 43V256M848 43V256M938 43V256M412 112H1026M412 164H1026"/>
+    <path stroke="#75e7d1" stroke-width="4" stroke-linecap="round" fill="none" d="M425 114 C448 114 448 168 470 168 S493 91 515 91 S538 146 560 146 S583 71 605 71 S628 122 650 122 S673 90 695 90 S718 160 740 160 S763 128 785 128 S808 188 830 188 S853 106 875 106 S898 165 920 165 S943 79 965 79 S988 131 1010 131"/>
+    <g text-anchor="middle" font-weight="bold" font-size="18">
+      <text fill="#f0f6ff"><tspan x="425" y="100">16°</tspan><tspan x="515" y="77">19°</tspan><tspan x="605" y="57">22°</tspan><tspan x="695" y="76">19°</tspan><tspan x="785" y="114">14°</tspan><tspan x="875" y="92">17°</tspan><tspan x="965" y="65">21°</tspan></text>
+      <text fill="#80b3ff"><tspan x="470" y="193">9°</tspan><tspan x="560" y="171">12°</tspan><tspan x="650" y="147">15°</tspan><tspan x="740" y="185">10°</tspan><tspan x="830" y="213">6°</tspan><tspan x="920" y="190">9°</tspan><tspan x="1010" y="156">14°</tspan></text>
+      <text y="246" fill="#a9bfd8" font-size="16"><tspan x="447">ПН</tspan><tspan x="537">ВТ</tspan><tspan x="627">СР</tspan><tspan x="717">ЧТ</tspan><tspan x="807">ПТ</tspan><tspan fill="#ffc56a" x="897">СБ</tspan><tspan fill="#ffc56a" x="987">ВС</tspan></text>
+    </g>
+  </g>
+</svg>

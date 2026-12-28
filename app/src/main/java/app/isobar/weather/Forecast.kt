@@ -1,0 +1,118 @@
+package app.isobar.weather
+
+import java.time.ZonedDateTime
+import java.time.LocalTime
+import kotlin.math.*
+
+data class Daylight(val rise: LocalTime?, val set: LocalTime?, val minutes: Int?)
+
+data class Weather(
+    val time: ZonedDateTime, val temp: Double?, val feels: Double?, val code: Int?,
+    val speed: Double?, val direction: Int?, val humidity: Int?, val mm: Double?,
+    val chance: Int?, val clouds: Int?, val uv: Int?,
+    val pressureHpa: Double? = null, val gust: Double? = null, val dew: Double? = null,
+    val visibilityM: Int? = null, val sun: Daylight? = null
+) {
+    val pressureMm: Int? get() = pressureHpa?.let { (it * 0.75006168).roundToInt() }
+}
+data class Forecast(val now: Weather, val hours: List<Weather>) {
+    // Absolute timestamps keep the two occurrences of a repeated local hour distinct.
+    internal val byTime by lazy { hours.associateBy { it.time.toEpochSecond() } }
+    internal val byDate by lazy { hours.groupBy { it.time.toLocalDate() } }
+}
+data class Slot(val w: Weather, val day: Boolean = false, val night: Double? = null, val span: Int = 1)
+enum class Metric(val label: String) {
+    TEMP("°C"), PRESSURE("Давление"), WIND("Ветер"), HUMIDITY("Влажность"), RAIN("Осадки");
+
+    fun lines(slot: Slot) = Units().lines(this,slot)
+}
+
+fun List<Slot>.rainPeak(): Double? = mapNotNull { it.w.mm }.maxOrNull()
+enum class Mode(val label: String) {
+    MIX("Сейчас + часы + дни"), SINGLE("День и ночь"),
+    DOUBLE("Две линии"), SMALL("Две линии · сдвиг ¼"),
+    HALF("Две линии · сдвиг ½"), HOURS("Часы + дни"), NOW_DAYS("Сейчас + дни")
+}
+
+fun Slot.sameInterval(other: Slot) = day==other.day && if(day)
+    w.time.toLocalDate()==other.w.time.toLocalDate()
+else span==other.span && w.time.toInstant()==other.w.time.toInstant()
+
+fun List<Slot>.align(other: List<Slot>) = map { target -> other.find(target::sameInterval) }
+
+// Open-Meteo timestamps precipitation at the end of each preceding hour.
+private fun Forecast.interval(start: ZonedDateTime, count: Int, sample: Weather): Slot {
+    var sum=0.0
+    var complete=true
+    var chance:Int?=null
+    val first=start.toEpochSecond()
+    for(i in 1..count) {
+        val hour=byTime[first+3600L*i]
+        if(hour?.mm==null) complete=false else sum+=hour.mm
+        hour?.chance?.let { chance=max(chance ?: it,it) }
+    }
+    return Slot(sample.copy(mm=if(complete) sum else null,chance=chance),span=count)
+}
+
+val hourPeriods = listOf(6,12,24,48,72)
+val dayPeriods = listOf(5,7,10,15)
+fun hourStep(hours: Int, requested: Int, compact: Boolean): Int {
+    val capacity = if (requested == 0) (if (compact) 10 else 12) else (if (compact) 14 else 18)
+    val minimum = (hours + capacity - 1) / capacity
+    return max(minimum, requested).coerceAtMost(hours)
+}
+
+fun Forecast.timeline(hourly: Boolean, mode: Mode, step: Int, period: Int = if (hourly) 24 else 15): List<Slot> {
+    val t = now.time.withMinute(0).withSecond(0).withNano(0)
+    if (hourly) return (0 until period step step).mapNotNull { i ->
+        val start = t.plusHours(i.toLong())
+        val sample = byTime[start.toEpochSecond()] ?: return@mapNotNull null
+        interval(start, min(step, period - i), sample)
+    }
+    val mixed = mode == Mode.MIX || mode == Mode.HOURS
+    val today = t.toLocalDate()
+    val slots = mutableListOf<Slot>()
+    if (mixed) {
+        val remaining = byDate[today].orEmpty().filter { it.time >= t }
+        if (mode == Mode.MIX) slots.add(Slot(now))
+        val future = remaining.drop(if (mode == Mode.MIX) 1 else 0)
+        if (future.isNotEmpty()) {
+            val chunk = ceil(future.size / (3.0 - slots.size)).toInt()
+            future.chunked(chunk).forEach { slots.add(interval(it.first().time, it.size, it.first())) }
+        }
+    }
+    if (mode==Mode.NOW_DAYS) slots.add(Slot(now))
+    for (i in (if (mixed || mode==Mode.NOW_DAYS) 1 else 0) until period) {
+        val date = today.plusDays(i.toLong())
+        val midnight = date.atStartOfDay(t.zone)
+        val samples = byDate[date] ?: continue
+        val day = samples.filter { it.time.hour in 6..17 }
+        val night = samples.filter { it.time.hour>=18 } +
+            byDate[date.plusDays(1)].orEmpty().filter { it.time.hour<6 }
+        val noon = day.minByOrNull { abs(it.time.hour - 12) } ?: samples.first()
+        val wind = day.maxByOrNull { it.speed ?: -1.0 } ?: noon
+        val w = noon.copy(temp = day.mapNotNull { it.temp }.maxOrNull(),
+            gust = day.mapNotNull { it.gust }.maxOrNull(),
+            speed = wind.speed, direction = wind.direction, uv = day.mapNotNull { it.uv }.maxOrNull())
+        val count = java.time.Duration.between(midnight, date.plusDays(1).atStartOfDay(t.zone)).toHours().toInt()
+        slots.add(interval(midnight, count, w).copy(day = true, night = night.mapNotNull { it.temp }.minOrNull()))
+    }
+    return slots
+}
+
+fun demo(): Forecast {
+    val start = ZonedDateTime.now().toLocalDate().atStartOfDay(java.time.ZoneId.systemDefault())
+    val highs = listOf(-6,-4,-2,1,-3,-9,-14,-18,-11,-6,-7,-4,2,3,1,-2)
+    val hours = List(384) { i ->
+        val h = i % 24
+        val d = i / 24
+        val temp = highs[d] - (4 - 4 * cos((h - 14) * PI / 12)).roundToInt()
+        val rain = if (d % 4 in 1..2 && h in 11..16) (h - 10) * 0.25 else 0.0
+        Weather(start.plusHours(i.toLong()), temp.toDouble(), temp - 4.0,
+            if (rain > 0) (if (temp < 0) 73 else 61) else d % 4,
+            2.0 + i % 6, i * 17 % 360, 68 + i % 22, rain, if (rain > 0) 75 else 5, d * 21 % 100, 2,
+            1012 + 9 * sin(i / 18.0), 6.0 + i % 6, temp - 3.0, if (rain>0) 3300 else 18000,
+            Daylight(LocalTime.of(8,30-d), LocalTime.of(16,5+d), 455+2*d))
+    }
+    return Forecast(hours[ZonedDateTime.now().hour], hours)
+}
