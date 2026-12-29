@@ -22,7 +22,7 @@ internal fun Forecast.match(target: Slot?, hourly: Boolean, mode: Mode, step: In
 
 @Composable
 fun CompareDialog(model: ScreenModel,current: Slot?,hourly: Boolean,mode: Mode,step: Int,period: Int,units: Units,
-                  close: ()->Unit, choose: (ForecastModel)->Unit) {
+                  provider:String,close: ()->Unit, choose: (ForecastModel)->Unit) {
     val colors=MaterialTheme.colorScheme
     val target=current?.takeUnless { it.w==model.data?.now }
     val title=when {
@@ -36,6 +36,7 @@ fun CompareDialog(model: ScreenModel,current: Slot?,hourly: Boolean,mode: Mode,s
         text={
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 Text("${model.city.name} · $title",color=colors.primary)
+                Text(provider,fontSize=14.sp,lineHeight=19.sp)
                 if(model.comparing) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if(Feature.ACCURACY in Features.decode(model.prefs.getString("features",null))) AccuracyPanel(model,units)
                 model.availableModels().forEach { option ->
@@ -49,7 +50,7 @@ fun CompareDialog(model: ScreenModel,current: Slot?,hourly: Boolean,mode: Mode,s
                         RoundedCornerShape(14.dp)).clickable { choose(option) }.padding(12.dp)) {
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                             Text((if(active) "✓ " else "") + when(option) {
-                                ForecastModel.AUTO -> "Авто · Open-Meteo"
+                                ForecastModel.AUTO -> "Open-Meteo"
                                 ForecastModel.GFS -> "GFS · NOAA"
                                 ForecastModel.ECMWF -> "ECMWF · IFS"
                                 ForecastModel.ICON -> "ICON · DWD"
@@ -74,8 +75,23 @@ fun CompareDialog(model: ScreenModel,current: Slot?,hourly: Boolean,mode: Mode,s
                         }
                     }
                 }
-                Text("Нажмите на модель, чтобы открыть её графики. Все данные получены через Open-Meteo.",
+                Text("Нажатие меняет основную модель. Локальный подбор настраивается отдельно. Open-Meteo выбирает по своим правилам.",
                     fontSize=12.sp,lineHeight=16.sp)
             }
         },confirmButton={ TextButton(close) { Text("Закрыть") } })
+}
+
+@Composable
+internal fun Agreement(model:ScreenModel,target:Slot?,hourly:Boolean,mode:Mode,step:Int,period:Int,units:Units) {
+    LaunchedEffect(model.city,model.updated,model.loading) { if(!model.loading) model.compare() }
+    val reports=model.reports
+    val models=model.availableModels()
+    val range=remember(reports,models,target,hourly,mode,step,period) {
+        models.mapNotNull { m -> reports[m]?.takeIf { it.fresh() }?.forecast?.match(target,hourly,mode,step,period)?.w?.temp }
+    }
+    if(range.size<2) return
+    val low=range.min();val high=range.max()
+    val level=when { high-low<=2 -> "высокое";high-low<=5 -> "среднее";else -> "низкое" }
+    Text("Согласие моделей (${range.size}): $level · ${units.temp(low).deg()}…${units.temp(high).deg()}"+if(target?.day==true) " днём" else "",
+        fontSize=13.sp,color=MaterialTheme.colorScheme.primary)
 }

@@ -48,7 +48,7 @@ fun List<City>.toggled(place: City): List<City> =
     if (any { it.key==place.key }) filterNot { it.key==place.key } else this + place
 
 enum class ForecastModel(val label: String,val api: String) {
-    AUTO("Авто","best_match"), GFS("GFS","gfs_global"), ECMWF("ECMWF","ecmwf_ifs025"),
+    AUTO("Open-Meteo","best_match"), GFS("GFS","gfs_global"), ECMWF("ECMWF","ecmwf_ifs025"),
     ICON("ICON","icon_global"), GEM("GEM","gem_global"), ARPEGE("ARPEGE","meteofrance_arpege_world"),
     MET("MET.no","metno_seamless");
 

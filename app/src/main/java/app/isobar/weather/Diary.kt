@@ -3,6 +3,9 @@ package app.isobar.weather
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -28,7 +31,7 @@ internal fun Point.validNote(now:Long)=id=="#" && t in 1..now && lead==0 &&
     chance==null && km==null && listOfNotNull(temp,sky,rain,wind,flags).isNotEmpty()
 
 @Composable
-internal fun Diary(model:ScreenModel,db:Journal,city:City,rows:List<Point>,zone:ZoneId,models:List<ForecastModel>,reload:()->Unit) {
+internal fun Diary(model:ScreenModel,db:Journal,city:City,rows:List<Point>,zone:ZoneId,models:List<ForecastModel>,seed:Weather?,reload:()->Unit) {
     val resolver=LocalContext.current.contentResolver
     val scope=rememberCoroutineScope()
     val notes=remember(rows) { rows.filter { it.id=="#" }.asReversed() }
@@ -83,16 +86,22 @@ internal fun Diary(model:ScreenModel,db:Journal,city:City,rows:List<Point>,zone:
             message=if(preview==null) "Неверный файл или другой город" else ""
         }
     }
-    Text(edit?.let { "Правка · ${it.t.local(zone)}" } ?: "Что сейчас за окном? Отметьте только известное.")
+    var initial by remember { mutableStateOf(seed?.point(model.selectedModel,0,epoch())) }
+    Text(edit?.let { "Правка · ${it.t.local(zone)}" } ?: if(initial!=null) "Проверьте небо и осадки. Температуру укажите только по термометру." else "Что сейчас за окном? Отметьте только известное.")
     key(edit) {
-        var note by remember { mutableStateOf(edit ?: Point("#",epoch())) }
+        var note by remember { mutableStateOf(edit ?: Point("#",epoch(),sky=initial?.sky,rain=initial?.rain)) }
         var temp by remember { mutableStateOf(note.temp?.toString().orEmpty()) }
         var wind by remember { mutableStateOf(note.wind?.toString().orEmpty()) }
-        Strip(skies,note.sky ?: -1) { note=note.copy(sky=it.takeUnless { i -> i==note.sky }) }
-        Strip(rains,note.rain ?: -1) { note=note.copy(rain=it.takeUnless { i -> i==note.rain },strength=null) }
+        Text("Облачность")
+        WeatherChoices(model.data?.now,skies,listOf(0,1,2,3),note.sky) { note=note.copy(sky=it) }
+        Text("Осадки")
+        WeatherChoices(model.data?.now,rains,listOf(null,51,63,73,85,67,99,80),note.rain) { note=note.copy(rain=it,strength=null) }
         if((note.rain ?: 0)>0) Strip(levels,(note.strength ?: 0)-1) {
             note=note.copy(strength=(it+1).takeUnless { i -> i==note.strength })
         }
+        var more by remember { mutableStateOf(note.flags!=null || note.wind!=null) }
+        TextButton({more=!more}) {Text("Ветер и другие явления "+if(more) "▴" else "▾")}
+        if(more) {
         Text("Явления · выберите все наблюдаемые")
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             TextButton({note=note.copy(flags=if(note.flags==0) null else 0)}) { Text(if(note.flags==0) "✓ Нет" else "Нет") }
@@ -106,9 +115,15 @@ internal fun Diary(model:ScreenModel,db:Journal,city:City,rows:List<Point>,zone:
                 }
             }
         }
-        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+        OutlinedTextField(wind,{wind=it},label={Text("Ветер м/с")},singleLine=true)
+        }
+        Row(verticalAlignment=Alignment.CenterVertically) {
+            fun shift(by:Double) {
+                temp=((temp.replace(',','.').toDoubleOrNull() ?: 0.0)+by).coerceIn(-100.0,70.0).fmt()
+            }
+            TextButton({shift(-.5)}) {Text("−",fontSize=22.sp)}
             OutlinedTextField(temp,{temp=it},Modifier.weight(1f),label={Text("Термометр °C")},singleLine=true)
-            OutlinedTextField(wind,{wind=it},Modifier.weight(1f),label={Text("Ветер м/с")},singleLine=true)
+            TextButton({shift(.5)}) {Text("+",fontSize=22.sp)}
         }
         val input=note.copy(temp=temp.replace(',','.').toDoubleOrNull(),wind=wind.replace(',','.').toDoubleOrNull())
         Row {
@@ -118,19 +133,22 @@ internal fun Diary(model:ScreenModel,db:Journal,city:City,rows:List<Point>,zone:
                 val reports=model.reports
                 runIO {
                     db.write(city,listOf(p),true)
+                    val checks=listOf(Field.SKY,Field.RAIN,Field.TYPE,Field.TEMP,Field.WIND).filter { p.value(it)!=null &&
+                        (it!=Field.TYPE || p.rain in 1..6) }
                     val matches=models.mapNotNull { m ->
                         val r=reports[m]?.takeIf { it.stamp/1000 in t-1800..t } ?: return@mapNotNull null
                         val w=r.forecast.now.point(m,0,r.stamp/1000)
                         if(kotlin.math.abs(w.t-t)>1800) return@mapNotNull null
-                        val checks=listOf(Field.SKY,Field.RAIN,Field.TYPE,Field.TEMP).filter { p.value(it)!=null &&
-                            (it!=Field.TYPE || p.rain in 1..6) }
-                        m.label.takeIf { checks.isNotEmpty() && checks.all { f ->
-                            w.value(f)?.let { kotlin.math.abs(it-p.value(f)!!)<=if(f==Field.TEMP) 2.0 else 0.0 }==true
-                        } }
+                        if(checks.isEmpty() || checks.any { w.value(it)==null }) return@mapNotNull null
+                        m.label to checks.all { f ->
+                            kotlin.math.abs(w.value(f)!!-p.value(f)!!)<=if(f==Field.TEMP || f==Field.WIND) 2.0 else 0.0
+                        }
                     }
-                    "Сохранено"+if(matches.isEmpty()) "" else ". Совпало сейчас (небо, осадки, ±2 °C): ${matches.joinToString()}"
+                    "✓ Сохранено: ${p.label()}"+matches.groupBy({it.second},{it.first}).entries.joinToString("") {
+                        "\n${if(it.key) "Совпало" else "Есть расхождения"}: ${it.value.joinToString()}"
+                    }
                 }
-                note=Point("#",epoch());temp="";wind="";edit=null
+                note=Point("#",epoch());temp="";wind="";edit=null;initial=null
             },enabled=input.validNote(epoch()) && (temp.isBlank() || input.temp!=null) && (wind.isBlank() || input.wind!=null)) { Text("Сохранить") }
             if(edit!=null) TextButton({edit=null}) {Text("Отмена")}
         }
@@ -160,4 +178,24 @@ internal fun Diary(model:ScreenModel,db:Journal,city:City,rows:List<Point>,zone:
         }
     }
     if(limit<notes.size) TextButton({limit+=20}) { Text("Ещё") }
+}
+
+@Composable
+private fun WeatherChoices(w:Weather?,labels:List<String>,codes:List<Int?>,selected:Int?,choose:(Int?)->Unit) {
+    val colors=MaterialTheme.colorScheme
+    labels.indices.chunked(4).forEach { group ->
+        Row(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+            group.forEach { i ->
+                val icon=w?.copy(code=codes[i])
+                Surface(Modifier.weight(1f).clickable { choose(if(i==selected) null else i) },
+                    shape=MaterialTheme.shapes.small,color=if(i==selected) colors.primary.copy(alpha=.23f) else colors.onSurface.copy(alpha=.05f)) {
+                    Column(Modifier.padding(vertical=7.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+                        if(icon?.code!=null) Canvas(Modifier.size(29.dp)) { symbol(icon,center,size.width,daily=true) }
+                        else Text("—",Modifier.height(29.dp))
+                        Text((if(i==selected) "✓ " else "")+labels[i],fontSize=12.sp,lineHeight=15.sp,textAlign=TextAlign.Center)
+                    }
+                }
+            }
+        }
+    }
 }

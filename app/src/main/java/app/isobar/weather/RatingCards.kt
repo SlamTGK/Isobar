@@ -1,0 +1,191 @@
+package app.isobar.weather
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.*
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.*
+import androidx.compose.ui.window.*
+import java.time.*
+import kotlin.math.*
+
+@Composable
+internal fun Bar(percent:Double) {
+    val color=MaterialTheme.colorScheme.primary
+    Box(Modifier.fillMaxWidth().height(5.dp).background(color.copy(alpha=.14f))) {
+        Box(Modifier.fillMaxWidth((percent/100).coerceIn(0.0,1.0).toFloat()).fillMaxHeight().background(color))
+    }
+}
+
+internal fun Rank.quality()=when(field) {
+    Field.TEMP,Field.WIND -> percent(2.0)
+    Field.CHANCE,Field.RAIN,Field.FOG,Field.STORM,Field.GALE,Field.BLIZZARD -> (1-loss)*100
+    else -> percent(0.0)
+}
+
+@Composable
+internal fun RatingCards(data:List<Rank>,units:Units,zone:ZoneId,model:ScreenModel) {
+    val field=data.first().field
+    val numeric=field==Field.TEMP || field==Field.WIND
+    var sort by remember(field) { mutableIntStateOf(0) }
+    val ranks=remember(data,sort) { if(sort==0) data else data.sortedByDescending { it.quality() } }
+    val first=ranks.first()
+    val n=first.pairs.size
+    val days=remember(first,zone) { first.pairs.map { Instant.ofEpochSecond(it.t).atZone(zone).toLocalDate() }.distinct().size }
+    val event=field in listOf(Field.RAIN,Field.FOG,Field.GALE,Field.STORM,Field.BLIZZARD)
+    val ready=n>=30 && days>=7 && ranks.size>=2 && (!event || first.hits+first.missed>=5)
+    val tie=ranks.drop(1).firstOrNull()?.let { if(sort==0) abs(it.loss-first.loss)<1e-6 else it.quality()==first.quality() }==true
+    val unit=if(field==Field.WIND) "м/с" else units.degrees
+    val factor=if(field==Field.TEMP && units.fahrenheit) 1.8 else 1.0
+    val limit=if(field==Field.WIND) "2 м/с" else "2 °C"
+    val colors=MaterialTheme.colorScheme
+    var expanded by remember(ranks) { mutableStateOf<ForecastModel?>(null) }
+    if(numeric) Strip(listOf("По ошибке","По попаданиям"),sort) {sort=it}
+    Surface(Modifier.fillMaxWidth(),shape=MaterialTheme.shapes.medium,color=colors.primary.copy(alpha=.10f)) {
+        Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
+            Text(when {
+                !ready -> "Предварительные результаты"
+                tie -> "Несколько моделей на первом месте"
+                else -> "★ ${first.model.label} · лучший результат"
+            },style=MaterialTheme.typography.titleMedium,color=colors.primary)
+            Text("Проверено: $n · дней с замерами: $days",fontSize=13.sp)
+            if(!ready) {
+                Bar(100*min(n/30.0,days/7.0))
+                Text(when {
+                    ranks.size<2 -> "Нужны данные ещё одной модели"
+                    n<30 || days<7 -> "До оценки: замеров ${max(0,30-n)}, дней ${max(0,7-days)}"
+                    else -> "Нужно 5 наблюдений события, сейчас ${first.hits+first.missed}"
+                },fontSize=13.sp)
+            } else if(!tie) {
+                if(numeric) Text("Средняя ошибка ${(first.error*factor).fmt()} $unit")
+                if(model.selectedModel!=first.model) TextButton({model.refresh(mode=first.model)},enabled=!model.loading) {
+                    Text("Выбрать ${first.model.label} основной")
+                }
+            }
+        }
+    }
+    AccuracyHelp(when { numeric -> "Попадания в ±$limit"; event -> "Успешные прогнозы события";field==Field.CHANCE -> "Балл вероятности";else -> "Точные совпадения" },
+        when {
+            numeric -> "Полосы показывают долю ошибок не более $limit. Средняя ошибка учитывает размер каждого промаха. Нажмите модель для подробностей. Галочка у основной модели."
+            event -> "Попадания делятся на сумму попаданий, пропусков и ложных тревог. Дни без события не завышают балл. Без событий оценка предварительная."
+            field==Field.CHANCE -> "100 × (1 − оценка Брайера). Чем ближе вероятность к реальному исходу, тем выше балл."
+            else -> "Доля точных совпадений с выбранным источником наблюдений."
+        })
+    ranks.forEachIndexed { i,r ->
+        val chosen=expanded==r.model
+        val pct=r.quality()
+        Column(Modifier.fillMaxWidth().clickable { expanded=if(chosen) null else r.model }.padding(vertical=7.dp)) {
+            Row {
+                Text("${i+1}. ${r.model.label}"+if(r.model==model.selectedModel) " ✓" else "",Modifier.weight(1f))
+                if(numeric) Text("${(r.error*factor).fmt()} $unit   ",color=colors.onSurfaceVariant)
+                Text((if(event && r.hits+r.missed+r.falseAlarm==0) "—" else "${pct.fmt()}%")+if(chosen) " ▴" else " ▾",color=colors.primary)
+            }
+            Spacer(Modifier.height(6.dp))
+            Bar(pct)
+        }
+        if(chosen) {
+            Text(r.model.agency,color=colors.primary)
+            if(numeric) {
+                Text("Средняя ошибка ${(r.error*factor).fmt()} $unit")
+                Text(if(abs(r.bias*factor)<.05) "Без заметного смещения" else
+                    "В среднем ${if(r.bias>0) "завышает" else "занижает"} на ${(abs(r.bias)*factor).fmt()} $unit")
+                if(field==Field.TEMP) Text("±1 °C: ${r.percent(1.0).fmt()}% · ±2 °C: ${r.percent(2.0).fmt()}%")
+                Chart(r,zone)
+            } else if(event) Text("Попаданий ${r.hits} · пропусков ${r.missed} · ложных ${r.falseAlarm}\nВсе совпадения: ${r.percent(0.0).fmt()}%")
+            else if(field==Field.CHANCE) Text("Брайер: ${String.format(ru,"%.3f",r.loss)}")
+            if(model.selectedModel!=r.model) TextButton({model.refresh(mode=r.model)},enabled=!model.loading) {Text("Выбрать ${r.model.label} основной")}
+            HorizontalDivider()
+        }
+    }
+}
+
+@Composable
+private fun Chart(rank:Rank,zone:ZoneId) {
+    var full by remember { mutableStateOf(false) }
+    var delta by remember { mutableStateOf(false) }
+    var days by remember { mutableIntStateOf(7) }
+    val all=rank.pairs
+    val list=remember(rank,days) { all.filter { it.t>all.last().t-days*86400L } }
+    var index by remember(list) { mutableIntStateOf(list.lastIndex) }
+    var zoom by remember(list) { mutableFloatStateOf(1f) }
+    val colors=MaterialTheme.colorScheme
+    val unit=if(rank.field==Field.TEMP) "°C" else "м/с"
+    val body:@Composable ()->Unit={
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+            TextButton({delta=!delta}) { Text(if(delta) "К прогнозу" else "Отклонения") }
+            TextButton({full=!full}) { Text(if(full) "Свернуть" else "На весь экран") }
+        }
+        Strip(listOf("24 ч","3 дня","7 дней","30 дней"),listOf(1,3,7,30).indexOf(days)) { days=listOf(1,3,7,30)[it];zoom=1f }
+        if(delta) Text("Выше нуля — завышение · $unit",fontSize=13.sp)
+        else Row { Text("● Прогноз  ",color=colors.primary);Text("● Факт · $unit") }
+        val count=(list.size/zoom).roundToInt().coerceIn(min(2,list.size),list.size)
+        val start=(index-count/2).coerceIn(0,list.size-count)
+        val points=list.subList(start,start+count)
+        val bound=if(delta) max(1.0,ceil(points.maxOf { abs(it.delta) })) else 0.0
+        val low=if(delta) -bound else floor(points.minOf { min(it.predicted,it.actual) })
+        val high=if(delta) bound else max(low+1,ceil(points.maxOf { max(it.predicted,it.actual) }))
+        val first=points.first().t
+        val duration=max(1L,points.last().t-first)
+        Row(Modifier.fillMaxWidth().height(if(full) 280.dp else 160.dp)) {
+            Column(Modifier.fillMaxHeight(),verticalArrangement=Arrangement.SpaceBetween) {
+                listOf(high,(low+high)/2,low).forEach { Text(it.fmt()+" ",fontSize=11.sp) }
+            }
+            Canvas(Modifier.weight(1f).fillMaxHeight()
+                .pointerInput(first,duration,list) {
+                    detectTapGestures { pos ->
+                        val t=first+(duration*pos.x/size.width).toLong()
+                        index=list.indices.minBy { abs(list[it].t-t) }
+                    }
+                }.pointerInput(list) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed=false)
+                        do {
+                            val e=awaitPointerEvent()
+                            if(e.changes.size>=2) {
+                                zoom=(zoom*e.calculateZoom()).coerceIn(1f,max(1f,list.size/2f))
+                                e.changes.forEach { it.consume() }
+                            }
+                        } while(e.changes.any { it.pressed })
+                    }
+                }) {
+                fun x(p:Check)=(p.t-first).toFloat()/duration*size.width
+                fun y(v:Double)=((high-v)/(high-low)*size.height).toFloat()
+                for(i in 0..4) {
+                    val yy=size.height*i/4
+                    drawLine(colors.onSurface.copy(alpha=.22f),Offset(0f,yy),Offset(size.width,yy))
+                }
+                points.forEachIndexed { i,p ->
+                    if(delta) {
+                        val c=when { abs(p.delta)<=1 -> Color(0xff39b881);abs(p.delta)<=2 -> Color(0xffe0a537);else -> Color(0xffe15a58) }
+                        drawLine(c,Offset(x(p),y(0.0)),Offset(x(p),y(p.delta)),(size.width/count*.7f).coerceIn(1f,18f))
+                    } else if(i>0) {
+                        val prev=points[i-1]
+                        drawLine(colors.onSurface,Offset(x(prev),y(prev.actual)),Offset(x(p),y(p.actual)),2f)
+                        drawLine(colors.primary,Offset(x(prev),y(prev.predicted)),Offset(x(p),y(p.predicted)),3f)
+                    }
+                }
+                val p=list[index]
+                drawLine(colors.primary,Offset(x(p),0f),Offset(x(p),size.height),2f)
+                drawCircle(colors.primary,4.dp.toPx(),Offset(x(p),y(if(delta) p.delta else p.predicted)))
+            }
+        }
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
+            Text(first.local(zone),fontSize=12.sp);Text(points.last().t.local(zone),fontSize=12.sp)
+        }
+        if(list.size>1) Slider(index.toFloat(),{index=it.roundToInt()},valueRange=0f..list.lastIndex.toFloat())
+        val p=list[index]
+        Text("${p.t.local(zone)} · Δ ${p.delta.fmt()} $unit\nПрогноз ${p.predicted.fmt()} · факт ${p.actual.fmt()}")
+    }
+    if(full) Dialog({full=false},properties=DialogProperties(usePlatformDefaultWidth=false)) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(16.dp)) {
+                Text(rank.model.label);body();Spacer(Modifier.height(64.dp))
+            }
+        }
+    } else body()
+}

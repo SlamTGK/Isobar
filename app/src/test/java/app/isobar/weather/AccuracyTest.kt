@@ -5,6 +5,40 @@ import org.junit.Test
 import java.time.*
 
 class AccuracyTest {
+    @Test fun autoAndPersonalSourcesAreDistinct() {
+        val fc=demo()
+        val a=Advice(ForecastModel.ICON,90,0.5,false)
+        val result=PersonalResult(fc,factors.associateWith { a },emptyMap(),false)
+        assertEquals("Open-Meteo",origin(ForecastModel.AUTO,null,Slot(fc.now),0).name)
+        assertEquals("★ ICON",origin(ForecastModel.AUTO,result,Slot(fc.now),1).name)
+        assertEquals("GFS",origin(ForecastModel.GFS,result,Slot(fc.hours.last()),1).name)
+        assertEquals("★ MIX",origin(ForecastModel.GFS,result.copy(current=mapOf(Field.TEMP to a),mixed=true),Slot(fc.now),2).name)
+    }
+    @Test fun sourceUsesEndOfRainInterval() {
+        val fc=demo()
+        val w=fc.hours.first()
+        val a=Advice(ForecastModel.GEM,50,0.0,false)
+        val result=PersonalResult(fc,emptyMap(),mapOf((w.time.toEpochSecond()+3600) to mapOf(Field.RAIN to a)),true)
+        val source=origin(ForecastModel.GFS,result,Slot(w),2)
+        assertEquals("★ MIX",source.name)
+        assertTrue(source.details.contains("Осадки: GEM"))
+    }
+    @Test fun springDayUsesLocalHoursForSources() {
+        val start=LocalDate.of(2026,3,29).atStartOfDay(ZoneId.of("Europe/Berlin"))
+        val sample=demo().now
+        val hours=(0L..30L).map { sample.copy(time=start.plusHours(it)) }
+        val fc=Forecast(hours.first(),hours)
+        val day=fc.timeline(false,Mode.SINGLE,1,1).first()
+        val a=Advice(ForecastModel.ICON,35,0.0,false)
+        fun source(i:Int)=origin(ForecastModel.GFS,PersonalResult(fc,emptyMap(),
+            mapOf(hours[i].time.toEpochSecond() to mapOf(Field.TEMP to a)),true),day,2).name
+        assertEquals("★ MIX",source(5))
+        assertEquals("GFS",source(29))
+    }
+    @Test fun eventQualityIgnoresDryHours() {
+        val r=Rank(ForecastModel.GFS,listOf(Check(1,1.0,1.0),Check(2,0.0,1.0),Check(3,0.0,0.0)),Field.RAIN)
+        assertEquals(50.0,r.quality(),.001)
+    }
     private val now=1798502400L
     private val models=listOf(ForecastModel.GFS,ForecastModel.ICON)
     private fun sample(id:String,t:Long,v:Double)=Point(id,t,24,t-86400,temp=v)

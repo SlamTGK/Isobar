@@ -95,7 +95,12 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
     val units=opt.style.units
     val palette=opt.style.colors(dark)
     val personal=personalForecast(model,Feature.ACCURACY in features && !model.demoMode)
-    val data = if (model.demoMode) remember { demo() } else personal ?: model.data
+    val data = if (model.demoMode) remember { demo() } else personal?.forecast ?: model.data
+    var quick by remember(model.city) { mutableStateOf(false) }
+    var confirm by remember(model.city) { mutableStateOf(false) }
+    val personalMode=remember(model.city,features,model.personalRevision) {
+        if(Feature.ACCURACY in features) Journal.get(model.getApplication()).options.getInt("personal:${model.city.key}",0) else 0
+    }
     val warningData=if(model.demoMode) data else model.data
     val warnings=remember(warningData,rules) { warningData?.warnings(rules).orEmpty() }
     var selection by rememberSaveable { mutableStateOf("") }
@@ -135,6 +140,7 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
             val selected=if(settings) previewSelection else selection
             val index = slots.indexOfFirst { it.id()==selected || (selected.isEmpty() && it.w==data?.now) }
             val current = slots.getOrNull(index) ?: data?.let { Slot(it.now) }
+            val provider=remember(personal,current,model.selectedModel,personalMode) { origin(model.selectedModel,personal,current,personalMode) }
             val scroll = rememberScrollState()
             val scope = rememberCoroutineScope()
             fun close() { settings=false; scope.launch { scroll.scrollTo(0) } }
@@ -182,7 +188,7 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                         },fontSize=12.sp,lineHeight=16.sp,maxLines=1,color=colors.onSurfaceVariant)
                     }
                     if (!model.demoMode && !past) TextButton({ compare=true },enabled=!model.loading && !settings,contentPadding=PaddingValues(horizontal=4.dp)) {
-                        Text(if(personal!=null) "Личный ▾" else "${model.selectedModel.label} ▾",fontWeight=FontWeight.SemiBold)
+                        Text("${provider.name} ▾",fontWeight=FontWeight.SemiBold,fontSize=if(narrow) 12.sp else 14.sp)
                     }
                     if(!settings) IconButton({ alerts=true },Modifier.size(40.dp)) {
                         BadgedBox(badge={ if(warnings.isNotEmpty()) Badge { Text("${warnings.size}") } }) {
@@ -236,6 +242,16 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                         Box(header.then(swipe)) {
                             Summary(current,index,data,slots.size,expanded,units,palette.night,opt.style.icons,Feature.COMPACT in f,{ expanded=!expanded }) { i ->
                                 selection=slots.getOrNull(i)?.id().orEmpty()
+                            }
+                        }
+                        if(!model.demoMode && !past && Feature.ACCURACY in f) {
+                            if(Feature.AGREEMENT in f) Agreement(model,current.takeUnless { it.w===data.now },hourly,opt.mode,step,period,units)
+                            if(Feature.QUICK in f && current.w===data.now) {
+                                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                                    Text("Погода совпадает?",Modifier.weight(1f),fontSize=14.sp)
+                                    TextButton({confirm=true;quick=true}) { Text("✓ Да") }
+                                    TextButton({confirm=false;quick=true}) { Text("Уточнить") }
+                                }
                             }
                         }
                         if(Feature.BRIEF in f && !past) BriefCard(data,units,model.previousReport.takeUnless { model.demoMode },second.takeIf { source!=null })
@@ -365,7 +381,11 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                     close()
                 }) {Text("Сохранить")}
             }
-            if(compare) CompareDialog(model,current,hourly,opt.mode,step,period,units,{compare=false}) {
+            if(quick && data!=null) {
+                LaunchedEffect(model.city) { model.compare() }
+                AccuracyPanel(model,units,if(confirm) data.now else null) { quick=false }
+            }
+            if(compare) CompareDialog(model,current?.takeUnless { it.w===data?.now },hourly,opt.mode,step,period,units,provider.details,{compare=false}) {
                 compare=false
                 if(it!=model.selectedModel || model.data==null) model.refresh(mode=it)
             }

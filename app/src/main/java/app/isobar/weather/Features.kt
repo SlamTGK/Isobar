@@ -22,7 +22,8 @@ enum class Feature(val title:String) {
     MAP("Карта погоды"),
     BRIEF("Умная сводка"), MODELS("Дополнительные модели"),
     ACCURACY("Точность прогнозов за 30 дней"),
-    COMPACT("Компактная сводка"), SWIPE("Листать показатели свайпом по шапке")
+    COMPACT("Компактная сводка"), SWIPE("Листать показатели свайпом по шапке"),
+    QUICK("Погода за окном на главном экране"), AGREEMENT("Согласие моделей на главном экране")
 }
 
 data class Features(
@@ -91,6 +92,10 @@ fun FeaturePanel(section:Int,f:Features,change:(Features)->Unit) {
             switches(listOf(Feature.BRIEF,Feature.MODELS))
             hint("ICON, GEM, ARPEGE и MET.no через Open-Meteo. Горизонт и доступные показатели зависят от модели.")
             switches(listOf(Feature.ACCURACY))
+            if(Feature.ACCURACY in f) {
+                switches(listOf(Feature.QUICK,Feature.AGREEMENT))
+                hint("Согласие моделей загружает прогнозы включённых моделей при обновлении.")
+            }
             hint("Нажмите название модели → Точность прогнозов. При сравнении сохраняем прогнозы на телефоне. Для сверки передаём район города в NOAA Aviation Weather (METAR). Там же — наблюдения, архив и расписание.")
             hint("Под графиками · для выбранного времени")
             switches(Feature.entries.subList(Feature.LUNAR.ordinal,Feature.AIR.ordinal))
