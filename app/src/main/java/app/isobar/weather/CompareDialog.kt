@@ -22,9 +22,10 @@ internal fun Forecast.match(target: Slot?, hourly: Boolean, mode: Mode, step: In
 
 @Composable
 internal fun CompareDialog(model: ScreenModel,current: Slot?,hourly: Boolean,mode: Mode,step: Int,period: Int,units: Units,result:PersonalResult?,
-                  provider:String,close: ()->Unit, choose: (ForecastModel)->Unit) {
+                  provider:Origin,close: ()->Unit, choose: (ForecastModel)->Unit) {
     val colors=MaterialTheme.colorScheme
-    val target=current?.takeUnless { it.w==model.data?.now }
+    val target=current
+    var expanded by remember(model.city) { mutableStateOf<ForecastModel?>(null) }
     val title=when {
         target==null -> "Сейчас"
         target.day -> target.w.format("d MMMM · день / ночь")
@@ -36,47 +37,62 @@ internal fun CompareDialog(model: ScreenModel,current: Slot?,hourly: Boolean,mod
         text={
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 Text("${model.city.name} · $title",color=colors.primary)
-                Text(provider,fontSize=14.sp,lineHeight=19.sp)
+                Column {
+                    Text("Режим: ${provider.fullMode}",fontWeight=FontWeight.SemiBold)
+                    Text("Используется: ${provider.name}",color=colors.primary)
+                    Text("Основная модель: ${model.selectedModel.label}")
+                }
+                if(model.comparing && provider.mode!=0) Text("Проверяем доступные модели…",fontSize=13.sp)
+                else if(provider.details.isNotEmpty()) Text(provider.details,fontSize=13.sp,lineHeight=18.sp,color=colors.onSurfaceVariant)
                 if(model.comparing) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if(Feature.ACCURACY in Features.decode(model.prefs.getString("features",null))) AccuracyPanel(model,units,result)
+                Text("Нажмите на модель для подробностей",fontSize=12.sp,lineHeight=16.sp,color=colors.onSurfaceVariant)
                 model.availableModels().forEach { option ->
                     val active=option==model.selectedModel
+                    val used=option in provider.sources
+                    val open=expanded==option
                     val report=model.reports[option]
                     val slot=remember(report,target,hourly,mode,step,period) {
                         report?.forecast?.match(target,hourly,mode,step,period)
                     }
                     Column(Modifier.fillMaxWidth().background(
-                        (if(active) colors.primary else colors.onSurface).copy(alpha=if(active) .14f else .05f),
-                        RoundedCornerShape(14.dp)).clickable { choose(option) }.padding(12.dp)) {
+                        (if(used) colors.primary else colors.onSurface).copy(alpha=if(used) .12f else .05f),
+                        RoundedCornerShape(14.dp)).clickable { expanded=if(open) null else option }.padding(12.dp)) {
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-                            Text((if(active) "✓ " else "") + when(option) {
-                                ForecastModel.AUTO -> "Open-Meteo"
-                                ForecastModel.GFS -> "GFS · NOAA"
-                                ForecastModel.ECMWF -> "ECMWF · IFS"
-                                ForecastModel.ICON -> "ICON · DWD"
-                                ForecastModel.GEM -> "GEM · Канада"
-                                ForecastModel.ARPEGE -> "ARPEGE · Франция"
-                                ForecastModel.MET -> "MET.no · смесь"
-                            },color=if(active) colors.primary else colors.onSurface,fontWeight=FontWeight.Bold)
+                            Text(option.label+if(open) " ▴" else " ▾",Modifier.weight(1f),
+                                color=if(used) colors.primary else colors.onSurface,fontWeight=FontWeight.Bold)
                             if(slot!=null) Text(units.temp(slot.w.temp).deg() + if(slot.day) " / ${units.temp(slot.night).deg()}" else "",
                                 fontWeight=FontWeight.Bold,color=colors.onSurface)
                         }
-                        report?.forecast?.hours?.lastOrNull { it.temp!=null }?.let {
-                            Text("Температура до ${it.format("dd.MM HH:mm")}",fontSize=12.sp,color=colors.onSurfaceVariant)
-                        }
+                        if(active || used) Text(listOfNotNull(if(active) "Основная" else null,
+                            if(used) (if(target==null) "Используется сейчас" else "В прогнозе") else null).joinToString(" · "),
+                            color=colors.primary,fontSize=12.sp,lineHeight=16.sp)
                         if(slot==null) Text(if(model.comparing && report==null) "Загрузка…" else "Нет данных для периода")
                         else {
                             val w=slot.w
-                            Text("${units.windText(w.speed)}  ·  ${w.humidity.number()}%  ·  ${units.rainText(w.mm)}",fontSize=14.sp)
-                            val stamp=Instant.ofEpochMilli(report!!.stamp).atZone(w.time.zone)
-                            val label=if(target==null) "${w.format("dd.MM HH:mm")} · " else ""
-                            Text(label+"Обновлено "+stamp.format(DateTimeFormatter.ofPattern("dd.MM HH:mm")),
-                                fontSize=11.sp,color=colors.onSurfaceVariant)
+                            Text("💨 ${units.windText(w.speed)}   💧 ${w.humidity.number()}%   🌧 ${units.rainText(w.mm)}",fontSize=13.sp,lineHeight=18.sp)
+                        }
+                        val last=report?.forecast?.hours?.lastOrNull { it.temp!=null }
+                        last?.let { Text("Прогноз до ${it.format("d MMMM")}",fontSize=12.sp,lineHeight=16.sp,color=colors.onSurfaceVariant) }
+                        if(open) {
+                            Spacer(Modifier.height(8.dp))
+                            Text(option.agency,fontWeight=FontWeight.SemiBold)
+                            Text("💨 Ветер · 💧 Влажность · 🌧 Осадки",fontSize=12.sp,lineHeight=17.sp)
+                            if(report!=null) {
+                                val stamp=Instant.ofEpochMilli(report.stamp).atZone(report.forecast.now.time.zone)
+                                if(target==null) Text("Данные на ${report.forecast.now.format("dd.MM HH:mm")}",fontSize=13.sp)
+                                Text("Загружено ${stamp.format(DateTimeFormatter.ofPattern("dd.MM HH:mm"))}",fontSize=13.sp)
+                                last?.let { Text("Температура до ${it.format("dd.MM HH:mm")}",fontSize=13.sp) }
+                            }
+                            if(!active) {
+                                if(provider.mode!=0) Text("Режим подбора сохранится.",fontSize=12.sp,color=colors.onSurfaceVariant)
+                                OutlinedButton({choose(option)},enabled=!model.loading,modifier=Modifier.fillMaxWidth()) {
+                                    Text("Сделать основной")
+                                }
+                            }
                         }
                     }
                 }
-                Text("Нажатие меняет основную модель. Локальный подбор настраивается отдельно. Open-Meteo выбирает по своим правилам.",
-                    fontSize=12.sp,lineHeight=16.sp)
             }
         },confirmButton={ TextButton(close) { Text("Закрыть") } })
 }

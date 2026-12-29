@@ -89,8 +89,8 @@ internal fun AccuracyPanel(model:ScreenModel,units:Units,result:PersonalResult?,
         rows=withContext(Dispatchers.IO) { runCatching { db.read(city) }.getOrDefault(emptyList()) }
     }
     if(exitQuick==null) {
-        Button({open=true},Modifier.fillMaxWidth()) { Text("Точность прогнозов  ›") }
-        Text("Выбор по рейтингу города: Точность прогнозов → Подбор",fontSize=12.sp,lineHeight=16.sp)
+        Button({tab=2;open=true},Modifier.fillMaxWidth()) { Text("Настроить подбор") }
+        OutlinedButton({tab=0;open=true},Modifier.fillMaxWidth()) { Text("Точность прогнозов") }
         HorizontalDivider()
     }
     if(!open) return

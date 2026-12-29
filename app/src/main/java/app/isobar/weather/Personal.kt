@@ -73,10 +73,17 @@ internal fun PersonalResult.periods(base:ForecastModel,field:Field):List<String>
     return lines
 }
 
-internal data class Origin(val name:String,val details:String)
+internal data class Origin(val mode:Int,val sources:Set<ForecastModel>,val details:String) {
+    val name get()=sources.singleOrNull()?.label ?: "MIX"
+    val shortMode get()=when(mode) { 1 -> "★ Лучшая"; 2 -> "★ Комбинация"; else -> "Обычный" }
+    val fullMode get()=when(mode) { 1 -> "Лучшая модель"; 2 -> "Комбинированный прогноз"; else -> "Обычный прогноз" }
+}
 internal fun origin(base:ForecastModel,personal:PersonalResult?,slot:Slot?,mode:Int):Origin {
-    fun normal()=Origin(base.label,"${base.label} · ${base.agency}"+
-        if(mode!=0) "\nДля этого времени используется основная модель." else "")
+    fun normal()=Origin(mode,setOf(base),when {
+        mode!=0 -> "Для этого времени нет доступного лидера. Используется основная модель."
+        base==ForecastModel.AUTO -> "Данные выбирает Open-Meteo."
+        else -> ""
+    })
     if(personal==null || slot==null) return normal()
     val w=slot.w
     val start=w.time.toEpochSecond()
@@ -109,11 +116,11 @@ internal fun origin(base:ForecastModel,personal:PersonalResult?,slot:Slot?,mode:
     }
     val lines=factors.joinToString("\n") { "${it.label}: ${names(it)}" }
     if(!applied && !extended) return normal()
-    val name=if(ids.size==1) ids.first().label else "MIX"
-    val title=if(applied) "★ ${if(personal.mixed) "Комбинация" else "Подбор по температуре"} · по истории города" else ""
+    val title=if(applied) {
+        if(personal.mixed) "Подбор по показателям для этого города." else "Выбор по точности температуры в этом городе."
+    } else ""
     val note=if(extended) "Недостающие часы дополнены данными Open-Meteo." else ""
-    return Origin(if(applied) "★ $name" else name,
-        listOf(title,note,lines,"Основная модель: ${base.label}").filter { it.isNotEmpty() }.joinToString("\n"))
+    return Origin(mode,ids,listOf(title,note,if(ids.size>1) lines else "").filter { it.isNotEmpty() }.joinToString("\n"))
 }
 internal fun advice(ranks:List<Rank>,target:ZonedDateTime,archive:Boolean):Advice? {
     if(ranks.size<2) return null

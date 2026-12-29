@@ -54,9 +54,16 @@ class AccuracyTest {
         val a=Advice(ForecastModel.ICON,90,0.5,false)
         val result=PersonalResult(fc,factors.associateWith { a },emptyMap(),false)
         assertEquals("Open-Meteo",origin(ForecastModel.AUTO,null,Slot(fc.now),0).name)
-        assertEquals("★ ICON",origin(ForecastModel.AUTO,result,Slot(fc.now),1).name)
-        assertEquals("GFS",origin(ForecastModel.GFS,result,Slot(fc.hours.last()),1).name)
-        assertEquals("★ MIX",origin(ForecastModel.GFS,result.copy(current=mapOf(Field.TEMP to a),mixed=true),Slot(fc.now),2).name)
+        val picked=origin(ForecastModel.AUTO,result,Slot(fc.now),1)
+        assertEquals("ICON",picked.name)
+        assertEquals("★ Лучшая",picked.shortMode)
+        val fallback=origin(ForecastModel.GFS,result,Slot(fc.hours.last()),1)
+        assertEquals("GFS",fallback.name)
+        assertEquals(picked.fullMode,fallback.fullMode)
+        val mixed=origin(ForecastModel.GFS,result.copy(current=mapOf(Field.TEMP to a),mixed=true),Slot(fc.now),2)
+        assertEquals("MIX",mixed.name)
+        assertEquals("★ Комбинация",mixed.shortMode)
+        assertEquals(setOf(ForecastModel.ICON,ForecastModel.GFS),mixed.sources)
     }
     @Test fun sourceUsesEndOfRainInterval() {
         val fc=demo()
@@ -64,7 +71,7 @@ class AccuracyTest {
         val a=Advice(ForecastModel.GEM,50,0.0,false)
         val result=PersonalResult(fc,emptyMap(),mapOf((w.time.toEpochSecond()+3600) to mapOf(Field.RAIN to a)),true)
         val source=origin(ForecastModel.GFS,result,Slot(w),2)
-        assertEquals("★ MIX",source.name)
+        assertEquals("MIX",source.name)
         assertTrue(source.details.contains("Осадки: GEM"))
     }
     @Test fun springDayUsesLocalHoursForSources() {
@@ -76,7 +83,7 @@ class AccuracyTest {
         val a=Advice(ForecastModel.ICON,35,0.0,false)
         fun source(i:Int)=origin(ForecastModel.GFS,PersonalResult(fc,emptyMap(),
             mapOf(hours[i].time.toEpochSecond() to mapOf(Field.TEMP to a)),true),day,2).name
-        assertEquals("★ MIX",source(5))
+        assertEquals("MIX",source(5))
         assertEquals("GFS",source(29))
     }
     @Test fun eventQualityIgnoresDryHours() {

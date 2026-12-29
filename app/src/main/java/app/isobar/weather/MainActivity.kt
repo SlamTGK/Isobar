@@ -188,7 +188,11 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                         },fontSize=12.sp,lineHeight=16.sp,maxLines=1,color=colors.onSurfaceVariant)
                     }
                     if (!model.demoMode && !past) TextButton({ compare=true },enabled=!model.loading && !settings,contentPadding=PaddingValues(horizontal=4.dp)) {
-                        Text("${provider.name} ▾",fontWeight=FontWeight.SemiBold,fontSize=if(narrow) 12.sp else 14.sp)
+                        Column(horizontalAlignment=Alignment.CenterHorizontally) {
+                            Text(provider.shortMode,fontSize=if(narrow) 11.sp else 12.sp,lineHeight=15.sp,maxLines=1,
+                                color=if(personalMode==0) colors.onSurfaceVariant else colors.primary)
+                            Text("${provider.name} ▾",fontWeight=FontWeight.SemiBold,fontSize=if(narrow) 12.sp else 14.sp,lineHeight=17.sp,maxLines=1)
+                        }
                     }
                     if(!settings) IconButton({ alerts=true },Modifier.size(40.dp)) {
                         BadgedBox(badge={ if(warnings.isNotEmpty()) Badge { Text("${warnings.size}") } }) {
@@ -385,7 +389,7 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                 LaunchedEffect(model.city) { model.compare() }
                 AccuracyPanel(model,units,personal,if(confirm) data.now else null) { quick=false }
             }
-            if(compare) CompareDialog(model,current?.takeUnless { it.w===data?.now },hourly,opt.mode,step,period,units,personal,provider.details,{compare=false}) {
+            if(compare) CompareDialog(model,current?.takeUnless { it.w===data?.now },hourly,opt.mode,step,period,units,personal,provider,{compare=false}) {
                 compare=false
                 if(it!=model.selectedModel || model.data==null) model.refresh(mode=it)
             }
