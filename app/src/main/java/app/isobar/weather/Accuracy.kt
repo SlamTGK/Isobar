@@ -3,7 +3,13 @@ package app.isobar.weather
 import kotlin.math.*
 
 internal const val MONTH=30*86400L
-internal val horizons=listOf(0,1,3,6,24,48,72,168)
+internal val personalLeads=listOf(6)+(1..15).map { it*24 }
+internal val horizons=listOf(0,1,3)+personalLeads
+internal fun leadLabel(hours:Int)=when {
+    hours==0 -> "Сейчас"
+    abs(hours)<=48 -> "${abs(hours)} ч"
+    else -> "${abs(hours)/24} сут."
+}
 internal fun epoch()=System.currentTimeMillis()/1000
 
 // Sources: model name, @ICAO or # (personal). Negative leads are historical runs.

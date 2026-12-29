@@ -22,7 +22,56 @@ internal val ForecastModel.agency get()=when(this) {
     ForecastModel.MET -> "MET Norway · комбинированная модель"
 }
 internal data class PersonalResult(val forecast:Forecast,val current:Map<Field,Advice>,
-    val hours:Map<Long,Map<Field,Advice>>,val mixed:Boolean)
+    val hours:Map<Long,Map<Field,Advice>>,val mixed:Boolean,val filled:Set<Long> = emptySet())
+
+internal fun ratingLead(seconds:Long):Int?=when {
+    seconds !in -3600L..360*3600L -> null
+    seconds<=12*3600 -> 6
+    else -> ((seconds+12*3600-1)/86400).toInt()*24
+}
+
+// Keep original reports intact for comparison, verification and widgets.
+internal fun extendForecast(original:Forecast,backup:Forecast?):PersonalResult {
+    val start=original.now.time.withMinute(0).withSecond(0).withNano(0).toEpochSecond()
+    val fill=backup?.hours.orEmpty().filter {
+        val t=it.time.toEpochSecond()
+        t>=start && it.temp!=null && original.byTime[t]?.temp==null
+    }.associateBy { it.time.toEpochSecond() }
+    val forecast=if(fill.isEmpty()) original else Forecast(original.now,
+        (original.byTime+fill).values.sortedBy { it.time.toEpochSecond() })
+    return PersonalResult(forecast,emptyMap(),emptyMap(),false,fill.keys)
+}
+
+internal fun PersonalResult.source(t:Long,field:Field,base:ForecastModel)=
+    hours[t]?.get(field)?.source ?: if(t in filled) ForecastModel.AUTO else base
+
+internal fun PersonalResult.periods(base:ForecastModel,field:Field):List<String> {
+    val zone=forecast.now.time.zone
+    val start=forecast.now.time.withMinute(0).withSecond(0).withNano(0).toEpochSecond()
+    val end=forecast.now.time.toLocalDate().plusDays(15).atStartOfDay(zone).toEpochSecond()
+    val lines=mutableListOf<String>()
+    var from=start
+    var last=start-3600
+    var label=""
+    fun finish() {
+        if(label.isNotEmpty()) lines.add("${from.local(zone)} – ${(last+3600).local(zone)} · $label")
+    }
+    for(w in forecast.hours) {
+        val stamp=w.time.toEpochSecond()
+        val t=if(field==Field.RAIN) stamp-3600 else stamp
+        if(t !in start until end) continue
+        val next=when {
+            when(field) { Field.TEMP -> w.temp;Field.WIND -> w.speed;Field.RAIN -> w.mm;else -> w.clouds }==null -> "нет данных"
+            hours[stamp]?.get(field)!=null -> "★ ${source(stamp,field,base).label}"
+            stamp in filled -> "Open-Meteo (дополнение)"
+            else -> base.label
+        }
+        if(next!=label || t!=last+3600) { finish();from=t;label=next }
+        last=t
+    }
+    finish()
+    return lines
+}
 
 internal data class Origin(val name:String,val details:String)
 internal fun origin(base:ForecastModel,personal:PersonalResult?,slot:Slot?,mode:Int):Origin {
@@ -35,6 +84,7 @@ internal fun origin(base:ForecastModel,personal:PersonalResult?,slot:Slot?,mode:
     val current=w===personal.forecast.now
     val ids=mutableSetOf<ForecastModel>()
     var applied=false
+    var extended=false
     fun names(f:Field):String {
         val times=when {
             current -> listOf(start)
@@ -53,13 +103,17 @@ internal fun origin(base:ForecastModel,personal:PersonalResult?,slot:Slot?,mode:
         return times.map { t ->
             val a=(if(current) personal.current else personal.hours[t])?.get(f)
             if(a!=null) applied=true
-            (a?.source ?: base).also { ids.add(it) }
+            if(!current && a==null && t in personal.filled) extended=true
+            (if(current) a?.source ?: base else personal.source(t,f,base)).also { ids.add(it) }
         }.distinct().joinToString(" / ") { it.label }
     }
     val lines=factors.joinToString("\n") { "${it.label}: ${names(it)}" }
-    if(!applied) return normal()
+    if(!applied && !extended) return normal()
     val name=if(ids.size==1) ids.first().label else "MIX"
-    return Origin("★ $name","★ ${if(personal.mixed) "Комбинация" else "Подбор по температуре"} · по истории города\n$lines\nОсновная модель: ${base.label}")
+    val title=if(applied) "★ ${if(personal.mixed) "Комбинация" else "Подбор по температуре"} · по истории города" else ""
+    val note=if(extended) "Недостающие часы дополнены данными Open-Meteo." else ""
+    return Origin(if(applied) "★ $name" else name,
+        listOf(title,note,lines,"Основная модель: ${base.label}").filter { it.isNotEmpty() }.joinToString("\n"))
 }
 internal fun advice(ranks:List<Rank>,target:ZonedDateTime,archive:Boolean):Advice? {
     if(ranks.size<2) return null
@@ -79,10 +133,13 @@ internal fun advice(ranks:List<Rank>,target:ZonedDateTime,archive:Boolean):Advic
     return Advice(first.model,hours.size,first.bias,archive)
 }
 
-internal class Advisor(private val rows:List<Point>,private val selected:String?,private val models:List<ForecastModel>,private val now:Long) {
+internal class Advisor(rows:List<Point>,selected:String?,private val models:List<ForecastModel>,private val now:Long) {
+    private val byLead=rows.groupBy { it.lead }
+    private val observations=rows.filter { it.id==selected }
     private val cache=mutableMapOf<Pair<Int,Field>,List<Rank>>()
     private fun ranks(lead:Int,f:Field)=cache.getOrPut(lead to f) {
-        ranking(rows,rows.filter { it.id==selected },lead,now,f,models)
+        val points=byLead[lead].orEmpty()
+        if(points.size<60) emptyList() else ranking(points,observations,lead,now,f,models)
     }
     fun choose(lead:Int,f:Field,target:ZonedDateTime):Advice? =
         advice(ranks(lead,f),target,false) ?: if(f==Field.TEMP && lead in listOf(24,48))
@@ -90,14 +147,14 @@ internal class Advisor(private val rows:List<Point>,private val selected:String?
 }
 
 @Composable
-internal fun PersonalPanel(model:ScreenModel,rows:List<Point>,selected:String?,zone:ZoneId,models:List<ForecastModel>) {
+internal fun PersonalPanel(model:ScreenModel,rows:List<Point>,selected:String?,zone:ZoneId,models:List<ForecastModel>,result:PersonalResult?) {
     val db=Journal.get(model.getApplication())
     val key=model.city.key
     var lead by remember { mutableIntStateOf(24) }
     var mode by remember(model.personalRevision) { mutableIntStateOf(db.options.getInt("personal:$key",0)) }
     var adjust by remember { mutableStateOf(db.options.getBoolean("adjust:$key",false)) }
     Text("Прогноз на главном экране",style=MaterialTheme.typography.titleMedium)
-    listOf("Обычный прогноз" to "Основная модель: ${model.selectedModel.label}. Open-Meteo выбирает по своим правилам.",
+    listOf("Обычный прогноз" to "Основная модель: ${model.selectedModel.label}. Без подбора по истории города.",
         "Лучшая модель" to "Для каждого времени берём модель с наименьшей ошибкой температуры в вашем городе.",
         "Комбинированный прогноз" to "Подбираем отдельно температуру, облачность, осадки и ветер.").forEachIndexed { i,(title,hint) ->
         Surface(Modifier.fillMaxWidth().clickable {
@@ -110,14 +167,31 @@ internal fun PersonalPanel(model:ScreenModel,rows:List<Point>,selected:String?,z
         }
     }
     if(mode>0) {
-        Text("До 48 ч · загружаются все включённые модели. Без лидера, для уведомлений и виджетов — ${model.selectedModel.label}.",fontSize=13.sp)
+        Text("✓ Автоматический подбор включён. Настройки сохранены.",color=MaterialTheme.colorScheme.primary)
+        Text("До 15 суток · загружаются все включённые модели. Без лидера, для уведомлений и виджетов — ${model.selectedModel.label}.",fontSize=13.sp)
         if(selected=="#") Toggle("Поправка по термометру (до ±3 °C)",adjust) {
             adjust=it;db.options.edit().putBoolean("adjust:$key",it).apply();model.personalRevision++
         }
     }
-    val target=remember(lead) { ZonedDateTime.now(zone).plusHours(lead.toLong()) }
+    if(model.selectedModel!=ForecastModel.AUTO) Text("Часы без температуры на графиках дополняет Open-Meteo, если данные доступны.",fontSize=13.sp)
+    if(mode>0 || result?.filled?.isNotEmpty()==true) {
+        Text("Источники на графиках",style=MaterialTheme.typography.titleMedium)
+        var index by remember(mode) { mutableIntStateOf(0) }
+        var expanded by remember { mutableStateOf(false) }
+        if(mode==2) Strip(factors.map { it.label },index) { index=it;expanded=false }
+        if(result==null || model.comparing || model.loading) Text("Обновляем прогноз…")
+        else {
+            val periods=remember(result,index,model.selectedModel) { result.periods(model.selectedModel,factors[index]) }
+            if(mode>0 && periods.none { "★" in it }) Text("Для этих часов пока нет доступного лидера.",fontSize=13.sp)
+            (if(expanded) periods else periods.take(4)).forEach { Text(it,fontSize=13.sp,lineHeight=17.sp) }
+            if(periods.size>4) TextButton({expanded=!expanded}) { Text(if(expanded) "Свернуть" else "Все периоды (${periods.size})") }
+        }
+    }
+    HorizontalDivider()
+    val target=remember(lead,zone) { ZonedDateTime.now(zone).plusHours(lead.toLong()) }
     Text("Рекомендации · ${target.toEpochSecond().local(zone)}")
-    Strip(listOf("6 ч","24 ч","48 ч"),listOf(6,24,48).indexOf(lead)) { lead=listOf(6,24,48)[it] }
+    Text("Срок ниже меняет только просмотр рекомендаций.",fontSize=13.sp)
+    Strip(personalLeads.map(::leadLabel),personalLeads.indexOf(lead)) { lead=personalLeads[it] }
     val best by produceState<Map<Field,Advice>>(emptyMap(),rows,selected,lead,models) {
         value=emptyMap()
         value=withContext(Dispatchers.Default) {
@@ -131,11 +205,6 @@ internal fun PersonalPanel(model:ScreenModel,rows:List<Point>,selected:String?,z
             ?: if(f==Field.RAIN && selected!="#") "нужны личные отметки" else "нет явного лидера"))
     }
     Text("Нужны две модели, 30 общих замеров за 7 разных дней и более. При достаточных данных учитываем сезон и шестичасовой интервал. Для осадков нужно 5 мокрых наблюдений.")
-    best[Field.TEMP]?.let { a ->
-        Button({model.refresh(mode=a.source)},enabled=!model.loading && model.selectedModel!=a.source) {
-            Text("Выбрать ${a.source.label} основной")
-        }
-    }
     if(mode>0 && selected=="#" && adjust) best[Field.TEMP]?.let { Text("Поправка: ${(-it.bias).coerceIn(-3.0,3.0).fmt()} °C") }
     AccuracyHelp("Почему выбраны эти модели?","Сравниваем одинаковые часы. Для температуры и ветра важна средняя ошибка, для неба — совпадения, для осадков — попадания с учётом пропусков и ложных тревог. Учитываем сезон и время суток, если выборка достаточна.","personal")
 }
@@ -146,11 +215,27 @@ internal fun personalForecast(model:ScreenModel,enabled:Boolean):PersonalResult?
     val db=Journal.get(model.getApplication())
     val mode=remember(city,enabled,model.personalRevision) { if(enabled) db.options.getInt("personal:${city.key}",0) else 0 }
     val original=model.data
-    if(mode==0 || original==null) return null
-    LaunchedEffect(city,model.updated,model.loading,mode) { if(!model.loading) model.compare() }
+    if(original==null || model.demoMode) return null
+    val primary=model.selectedModel
+    val short=remember(original,primary) {
+        val start=original.now.time.withMinute(0).withSecond(0).withNano(0).toEpochSecond()
+        val end=original.now.time.toLocalDate().plusDays(15).atTime(6,0).atZone(original.now.time.zone).toEpochSecond()
+        primary!=ForecastModel.AUTO && (start until end step 3600L).any { original.byTime[it]?.temp==null }
+    }
+    if(mode==0 && !short) return null
     val reports=model.reports
     val models=model.availableModels()
-    LaunchedEffect(city,reports,model.comparing) {
+    LaunchedEffect(city,primary,model.updated,model.loading,mode,models) {
+        if(!model.loading && !model.comparing) {
+            if(mode>0) model.compare()
+            else if(reports[ForecastModel.AUTO]?.fresh()!=true) model.overlay(ForecastModel.AUTO)
+        }
+    }
+    val extended=remember(original,short,reports[ForecastModel.AUTO],model.updated) {
+        extendForecast(original,reports[ForecastModel.AUTO]?.takeIf { short && it.fresh() }?.forecast)
+    }
+    if(mode==0) return extended
+    LaunchedEffect(city,reports,model.comparing,models) {
         if(!model.comparing && reports.isNotEmpty()) withContext(Dispatchers.IO) {
             try {
                 val active=reports.filterKeys { it in models }
@@ -159,7 +244,7 @@ internal fun personalForecast(model:ScreenModel,enabled:Boolean):PersonalResult?
             } catch(e:CancellationException) { throw e } catch(_:Exception) { /* offline */ }
         }
     }
-    val result by produceState<PersonalResult?>(null,city,original,reports,models,model.comparing,model.personalRevision) {
+    val result by produceState<PersonalResult?>(null,city,extended,reports,models,model.comparing,model.personalRevision,mode) {
         value=null
         if(model.comparing) return@produceState
         value=withContext(Dispatchers.Default) {
@@ -176,10 +261,9 @@ internal fun personalForecast(model:ScreenModel,enabled:Boolean):PersonalResult?
             val hours=mutableMapOf<Long,Map<Field,Advice>>()
             fun combine(w:Weather):Weather {
                 val seconds=w.time.toEpochSecond()-now
-                if(seconds !in -3600L..172800L) return w
-                val lead=when { seconds<=12*3600 -> 6;seconds<=36*3600 -> 24;else -> 48 }
+                val lead=ratingLead(seconds) ?: return w
                 val choices=decisions.getOrPut(Triple(lead,w.time.monthValue,w.time.hour/6)) {
-                    factors.mapNotNull { f -> advisor.choose(lead,f,w.time)?.let { f to it } }.toMap()
+                    (if(mode==1) listOf(Field.TEMP) else factors).mapNotNull { f -> advisor.choose(lead,f,w.time)?.let { f to it } }.toMap()
                 }
                 fun sample(f:Field):Weather? {
                     val fc=fresh[choices[f]?.source]?.forecast ?: return null
@@ -207,9 +291,9 @@ internal fun personalForecast(model:ScreenModel,enabled:Boolean):PersonalResult?
                     code=if(code in 0..3) sky?.code?.takeIf { it in 0..3 } ?: code else code,
                     speed=wind?.speed ?: base.speed,direction=wind?.direction ?: base.direction,gust=wind?.gust ?: base.gust)
             }
-            val forecast=Forecast(combine(original.now),original.hours.map(::combine))
-            PersonalResult(forecast,current,hours,mode==2).takeIf { current.isNotEmpty() || hours.isNotEmpty() }
+            val forecast=Forecast(combine(original.now),extended.forecast.hours.map(::combine))
+            extended.copy(forecast=forecast,current=current,hours=hours,mixed=mode==2)
         }
     }
-    return result
+    return result ?: extended
 }

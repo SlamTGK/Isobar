@@ -383,9 +383,9 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
             }
             if(quick && data!=null) {
                 LaunchedEffect(model.city) { model.compare() }
-                AccuracyPanel(model,units,if(confirm) data.now else null) { quick=false }
+                AccuracyPanel(model,units,personal,if(confirm) data.now else null) { quick=false }
             }
-            if(compare) CompareDialog(model,current?.takeUnless { it.w===data?.now },hourly,opt.mode,step,period,units,provider.details,{compare=false}) {
+            if(compare) CompareDialog(model,current?.takeUnless { it.w===data?.now },hourly,opt.mode,step,period,units,personal,provider.details,{compare=false}) {
                 compare=false
                 if(it!=model.selectedModel || model.data==null) model.refresh(mode=it)
             }

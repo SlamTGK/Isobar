@@ -21,7 +21,7 @@ internal fun Forecast.match(target: Slot?, hourly: Boolean, mode: Mode, step: In
 }
 
 @Composable
-fun CompareDialog(model: ScreenModel,current: Slot?,hourly: Boolean,mode: Mode,step: Int,period: Int,units: Units,
+internal fun CompareDialog(model: ScreenModel,current: Slot?,hourly: Boolean,mode: Mode,step: Int,period: Int,units: Units,result:PersonalResult?,
                   provider:String,close: ()->Unit, choose: (ForecastModel)->Unit) {
     val colors=MaterialTheme.colorScheme
     val target=current?.takeUnless { it.w==model.data?.now }
@@ -38,7 +38,7 @@ fun CompareDialog(model: ScreenModel,current: Slot?,hourly: Boolean,mode: Mode,s
                 Text("${model.city.name} · $title",color=colors.primary)
                 Text(provider,fontSize=14.sp,lineHeight=19.sp)
                 if(model.comparing) LinearProgressIndicator(Modifier.fillMaxWidth())
-                if(Feature.ACCURACY in Features.decode(model.prefs.getString("features",null))) AccuracyPanel(model,units)
+                if(Feature.ACCURACY in Features.decode(model.prefs.getString("features",null))) AccuracyPanel(model,units,result)
                 model.availableModels().forEach { option ->
                     val active=option==model.selectedModel
                     val report=model.reports[option]

@@ -5,6 +5,50 @@ import org.junit.Test
 import java.time.*
 
 class AccuracyTest {
+    @Test fun dailyRatingsUseNearestAvailableHorizon() {
+        assertEquals(6,ratingLead(12*3600L))
+        assertEquals(24,ratingLead(12*3600L+1))
+        assertEquals(24,ratingLead(36*3600L))
+        assertEquals(48,ratingLead(36*3600L+1))
+        assertEquals(72,ratingLead(61*3600L))
+        for(day in 1..15) assertEquals(day*24,ratingLead(day*86400L))
+        assertNull(ratingLead(360*3600L+1))
+    }
+    @Test fun shortModelIsExtendedWithoutChangingSavedForecasts() {
+        val w=demo().now.copy(time=LocalDate.of(2026,1,1).atStartOfDay(ZoneOffset.UTC))
+        val hours=List(384) { w.copy(time=w.time.plusHours(it.toLong()),temp=12.0) }
+        val short=Forecast(w,hours.take(72).mapIndexed { i,h -> h.copy(temp=if(i==27) null else 1.0) })
+        val long=Forecast(w,hours)
+        val merged=extendForecast(short,long)
+        assertEquals(1.0,merged.forecast.hours[26].temp)
+        assertEquals(12.0,merged.forecast.hours[27].temp)
+        assertEquals(384,merged.forecast.hours.size)
+        assertEquals(72,short.hours.size)
+        val days=merged.forecast.timeline(false,Mode.SINGLE,1,15)
+        assertEquals(15,days.size)
+        assertEquals("ICON",origin(ForecastModel.ICON,merged,Slot(w),0).name)
+        // 03:00 on the following date contributes to the first night's minimum.
+        assertEquals("MIX",origin(ForecastModel.ICON,merged,days.first(),0).name)
+        assertEquals("MIX",origin(ForecastModel.ICON,merged,days[2],0).name)
+        assertEquals("Open-Meteo",origin(ForecastModel.ICON,merged,days.last(),0).name)
+        assertEquals(4,merged.periods(ForecastModel.ICON,Field.TEMP).size)
+        assertSame(short,extendForecast(short,null).forecast)
+        val stamp=w.time.toEpochSecond()*1000
+        val saved=snapshots(mapOf(ForecastModel.ICON to Report("",short,stamp),ForecastModel.AUTO to Report("",long,stamp)))
+        assertFalse(saved.any { it.id=="ICON" && it.lead>=72 })
+        assertEquals(horizons.toSet(),saved.filter { it.id=="AUTO" }.map { it.lead }.toSet())
+    }
+    @Test fun longTermAdviceRequiresItsOwnObservations() {
+        val rows=(0 until 40).flatMap { i ->
+            val t=now-i*21600L
+            listOf(Point("@TEST",t,temp=3.0),Point("ICON",t,168,t-168*3600L,temp=3.1),
+                Point("GFS",t,168,t-168*3600L,temp=5.0))
+        }
+        val advisor=Advisor(rows,"@TEST",models,now)
+        val target=Instant.ofEpochSecond(now).atZone(ZoneOffset.UTC)
+        assertEquals(ForecastModel.ICON,advisor.choose(168,Field.TEMP,target)?.source)
+        assertNull(advisor.choose(192,Field.TEMP,target))
+    }
     @Test fun autoAndPersonalSourcesAreDistinct() {
         val fc=demo()
         val a=Advice(ForecastModel.ICON,90,0.5,false)

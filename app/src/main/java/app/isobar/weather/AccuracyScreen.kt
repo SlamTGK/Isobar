@@ -36,7 +36,7 @@ internal fun AccuracyHelp(title:String,body:String,page:String="accuracy") {
 }
 
 @Composable
-fun AccuracyPanel(model:ScreenModel,units:Units,seed:Weather?=null,exitQuick:(()->Unit)?=null) {
+internal fun AccuracyPanel(model:ScreenModel,units:Units,result:PersonalResult?,seed:Weather?=null,exitQuick:(()->Unit)?=null) {
     val city=model.city
     val db=Journal.get(model.getApplication())
     val zone=model.data?.now?.time?.zone ?: ZoneId.systemDefault()
@@ -134,11 +134,11 @@ fun AccuracyPanel(model:ScreenModel,units:Units,seed:Weather?=null,exitQuick:(()
                             }
                             if(selected!="#") Text(site?.let { "${it.id.drop(1)} · ${it.km?.fmt() ?: "—"} км · METAR ${it.t.local(zone)}"+
                                 if(epoch()-it.t>10800) " · устарела" else "" } ?: "Нет станции в радиусе 25 км. Можно вести свои наблюдения.",fontSize=13.sp)
-                            if(tab==2) PersonalPanel(model,rows,selected,zone,models)
+                            if(tab==2) PersonalPanel(model,rows,selected,zone,models,result)
                             else {
-                                val terms=if(lead<0) listOf(-24,-48) else listOf(0,6,24,48,1,3,72,168)
+                                val terms=if(lead<0) listOf(-24,-48) else listOf(0,6,24,48,1,3)+personalLeads.drop(3)
                                 Text("Прогноз на",fontSize=13.sp)
-                                Strip(terms.map { if(it==0) "Сейчас" else "${abs(it)} ч" },terms.indexOf(lead)) { lead=terms[it] }
+                                Strip(terms.map(::leadLabel),terms.indexOf(lead)) { lead=terms[it] }
                                 Overview(model,rows,selected,lead,models,zone,units,days,field,site!=null && !busy,{archive()},{settings()})
                             }
                         }
