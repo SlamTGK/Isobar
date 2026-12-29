@@ -90,7 +90,7 @@ object OpenMeteo : WeatherSource {
         val connection = URL(url).openConnection() as HttpURLConnection
         connection.connectTimeout = 8000
         connection.readTimeout = 12000
-        connection.setRequestProperty("User-Agent","IsobarAndroid/1.3-dev (+https://github.com/SlamTGK/Isobar)")
+        connection.setRequestProperty("User-Agent","IsobarAndroid/1.3 (+https://github.com/SlamTGK/Isobar)")
         return try { connection.inputStream.bufferedReader().use { it.readText() } }
         finally { connection.disconnect() }
     }
