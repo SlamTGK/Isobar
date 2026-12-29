@@ -27,7 +27,7 @@ data class Bounds(val center:GeoPoint,val width:Double,val height:Double) {
     fun grid()=List(25) { point((it%5).toDouble(),(it/5).toDouble()) }
 }
 
-data class Field(val bounds:Bounds,val times:List<Instant>,val hourly:List<JSONObject>) {
+data class MapField(val bounds:Bounds,val times:List<Instant>,val hourly:List<JSONObject>) {
     fun values(layer:MapLayer,hour:Int):List<Double?> = hourly.map { obj ->
         val v=obj.sample(layer.field,hour)
         if(layer==MapLayer.STORM) v?.let { if(it.toInt() in listOf(95,96,99)) 1.0 else 0.0 }
@@ -35,7 +35,7 @@ data class Field(val bounds:Bounds,val times:List<Instant>,val hourly:List<JSONO
     }
 }
 
-fun loadField(bounds:Bounds,layers:Set<MapLayer>):Field {
+fun loadField(bounds:Bounds,layers:Set<MapLayer>):MapField {
     val points=bounds.grid()
     fun coords(get:(GeoPoint)->Double)=points.joinToString(",") { ((get(it)*10000).roundToInt()/10000.0).toString() }
     val fields=layers.filter { it!=MapLayer.RADAR }.map { it.field }+
@@ -47,7 +47,7 @@ fun loadField(bounds:Bounds,layers:Set<MapLayer>):Field {
     val hours=points.indices.map { results.getJSONObject(it).getJSONObject("hourly") }
     val time=hours.first().getJSONArray("time")
     require(time.length()>=2)
-    return Field(bounds,List(time.length()) { Instant.ofEpochSecond(time.getLong(it)) },hours)
+    return MapField(bounds,List(time.length()) { Instant.ofEpochSecond(time.getLong(it)) },hours)
 }
 
 data class RadarFrame(val time:Instant,val base:String)

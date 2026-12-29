@@ -94,8 +94,10 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
     }
     val units=opt.style.units
     val palette=opt.style.colors(dark)
-    val data = if (model.demoMode) remember { demo() } else model.data
-    val warnings=remember(data,rules) { data?.warnings(rules).orEmpty() }
+    val personal=personalForecast(model,Feature.ACCURACY in features && !model.demoMode)
+    val data = if (model.demoMode) remember { demo() } else personal ?: model.data
+    val warningData=if(model.demoMode) data else model.data
+    val warnings=remember(warningData,rules) { warningData?.warnings(rules).orEmpty() }
     var selection by rememberSaveable { mutableStateOf("") }
     var previewSelection by remember { mutableStateOf("") }
     val scheme = if (dark) darkColorScheme(background=Color(0xff091523),surface=Color(0xff112338),
@@ -180,7 +182,7 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                         },fontSize=12.sp,lineHeight=16.sp,maxLines=1,color=colors.onSurfaceVariant)
                     }
                     if (!model.demoMode && !past) TextButton({ compare=true },enabled=!model.loading && !settings,contentPadding=PaddingValues(horizontal=4.dp)) {
-                        Text("${model.selectedModel.label} ▾",fontWeight=FontWeight.SemiBold)
+                        Text(if(personal!=null) "Личный ▾" else "${model.selectedModel.label} ▾",fontWeight=FontWeight.SemiBold)
                     }
                     if(!settings) IconButton({ alerts=true },Modifier.size(40.dp)) {
                         BadgedBox(badge={ if(warnings.isNotEmpty()) Badge { Text("${warnings.size}") } }) {
@@ -357,6 +359,7 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                         .putString("order:$key",draft.order.joinToString(""))
                         .putInt("step",draft.step).apply()
                     model.getApplication<android.app.Application>().updateWidgets()
+                    if(Feature.ACCURACY !in features) model.getApplication<android.app.Application>().stopAccuracy()
                     if(!model.demoMode && data!=null && Schedule.decode(prefs.getString("schedule",null)).status)
                         model.data?.let { model.getApplication<android.app.Application>().showTemperature(it,model.city,draft.style.units,model.updated) }
                     close()
@@ -417,7 +420,7 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
         if(widgetSettings) WidgetSettings(model,options.style.units) { widgetSettings=false }
         if(about) AboutDialog { about=false }
         if(backup) BackupDialog(model) { backup=false }
-        if(alerts) AlertDialogContent(model,data,rules,units,{alerts=false}) {
+        if(alerts) AlertDialogContent(model,warningData,rules,units,{alerts=false}) {
             rules=it
         }
         if(search) CityDialog(model,{search=false}) {

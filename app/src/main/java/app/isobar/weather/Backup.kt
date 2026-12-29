@@ -85,6 +85,7 @@ private fun Context.restore(prefs:SharedPreferences,v:JSONObject) {
         edit.putBoolean("alerts",false).putString("schedule",s.copy(morning=-1,evening=-1,status=false).encode())
     }
     edit.apply()
+    stopAccuracy()
     updateWidgets(true)
     startActivity(Intent(this,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
 }

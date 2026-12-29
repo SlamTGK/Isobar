@@ -148,7 +148,7 @@ private fun MapLayer.color(v:Double):Color {
 }
 
 @Composable
-private fun Grid(area:Bounds,field:Field,layer:MapLayer,hour:Int,u:Units,origin:GeoPoint) {
+private fun Grid(area:Bounds,field:MapField,layer:MapLayer,hour:Int,u:Units,origin:GeoPoint) {
     val points=remember(field) { field.bounds.grid() }
     val values=remember(field,layer,hour) { field.values(layer,hour) }
     Canvas(Modifier.fillMaxSize()) {
@@ -186,7 +186,7 @@ fun WeatherMap(city:City,zone:ZoneId,u:Units,layers:Set<MapLayer>,close:()->Unit
     var zoom by remember { mutableDoubleStateOf(6.0) }
     var layer by remember { mutableStateOf(layers.first()) }
     val radar=layer==MapLayer.RADAR
-    var field by remember { mutableStateOf<Field?>(null) }
+    var field by remember { mutableStateOf<MapField?>(null) }
     var frames by remember { mutableStateOf(emptyList<RadarFrame>()) }
     var hour by remember { mutableIntStateOf(0) }
     var playing by remember { mutableStateOf(false) }

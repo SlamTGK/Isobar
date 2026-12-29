@@ -77,7 +77,8 @@ fun AboutDialog(close:()->Unit) {
             if(result.isNotBlank()) Text(result,fontSize=14.sp,color=c.primary)
             TextButton({open("$REPO/releases/latest")}) { Text("Последний релиз на GitHub ↗") }
             HorizontalDivider()
-            listOf("GitHub · SlamTGK/Isobar" to REPO,"Telegram · @slamtgk" to "https://t.me/slamtgk",
+            listOf("Справка · Изобара" to "$REPO/blob/main/docs/help/README.md",
+                "GitHub · SlamTGK/Isobar" to REPO,"Telegram · @slamtgk" to "https://t.me/slamtgk",
                 "Обсуждение на 4PDA" to "https://4pda.to/forum/index.php?showtopic=1132625",
                 "Конфиденциальность" to "$REPO/blob/main/PRIVACY.md",
                 "Данные © Open-Meteo · CC BY 4.0" to "https://open-meteo.com/",

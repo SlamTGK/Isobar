@@ -90,7 +90,7 @@ object OpenMeteo : WeatherSource {
         val connection = URL(url).openConnection() as HttpURLConnection
         connection.connectTimeout = 8000
         connection.readTimeout = 12000
-        connection.setRequestProperty("User-Agent","IsobarAndroid/1.2 (+https://github.com/SlamTGK/Isobar)")
+        connection.setRequestProperty("User-Agent","IsobarAndroid/1.3-dev (+https://github.com/SlamTGK/Isobar)")
         return try { connection.inputStream.bufferedReader().use { it.readText() } }
         finally { connection.disconnect() }
     }
@@ -179,6 +179,7 @@ class ScreenModel(app: Application) : AndroidViewModel(app) {
     var message by mutableStateOf("")
     var updated by mutableLongStateOf(prefs.getLong("updated", 0))
     var demoMode by mutableStateOf(false)
+    var personalRevision by mutableIntStateOf(0)
 
     init {
         if (!prefs.contains("favorites")) prefs.edit().putString("favorites",encodedFavorites()).apply()
@@ -227,6 +228,18 @@ class ScreenModel(app: Application) : AndroidViewModel(app) {
         city=place
         data=forecast
         updated=stamp
+        val app=getApplication<Application>()
+        val journal=Journal.get(app)
+        if(Feature.ACCURACY in Features.decode(prefs.getString("features",null)) &&
+            journal.options.getBoolean("refresh",false) && journal.options.getInt("personal:${place.key}",0)==0 &&
+            !comparing && report.fresh()) {
+            val available=availableModels()
+            val cache=reports
+            viewModelScope.launch(Dispatchers.IO) {
+                try { journal.update(place,available,cache) }
+                catch(e:CancellationException) { throw e } catch(_:Exception) { /* retry on next refresh */ }
+            }
+        }
         val edit=prefs.edit().putString("cache",raw).putLong("updated",stamp)
             .putString("forecastModel",mode.api)
             .putString("name",place.name).putString("lat",place.lat.toString())

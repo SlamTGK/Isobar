@@ -10,6 +10,10 @@
 
 **Версия 1.2** · Android 8.0+ · Kotlin и Jetpack Compose · `app.isobar.weather`
 
+[Справка по приложению](docs/help/README.md) · [Точность прогнозов](docs/help/accuracy.md) · [Погода за окном и личный прогноз](docs/help/personal.md)
+
+В `main` идёт разработка **1.3-dev**. Новые экраны в справке помечены отдельно. Последний официальный APK — 1.2.
+
 В версии 1.2: умная сводка, четыре дополнительные модели и оценка их точности, уведомления по расписанию, десять видов виджетов, профили оформления и резервные копии. [Полный список изменений 1.2](docs/changes-1.2.md) · [Что нового в 1.1](docs/changes-1.1.md).
 
 **[Скачать Изобару 1.2 для Android · APK](https://github.com/SlamTGK/Isobar/releases/download/v1.2/Isobar-1.2.apk)** · [Описание релиза и SHA-256](https://github.com/SlamTGK/Isobar/releases/tag/v1.2) · [Обсуждение на 4PDA](https://4pda.to/forum/index.php?showtopic=1132625)
