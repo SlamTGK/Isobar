@@ -37,7 +37,8 @@ fun CompareDialog(model: ScreenModel,current: Slot?,hourly: Boolean,mode: Mode,s
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 Text("${model.city.name} · $title",color=colors.primary)
                 if(model.comparing) LinearProgressIndicator(Modifier.fillMaxWidth())
-                ForecastModel.entries.forEach { option ->
+                if(Feature.ACCURACY in Features.decode(model.prefs.getString("features",null))) AccuracyPanel(model,units)
+                model.availableModels().forEach { option ->
                     val active=option==model.selectedModel
                     val report=model.reports[option]
                     val slot=remember(report,target,hourly,mode,step,period) {
@@ -51,9 +52,16 @@ fun CompareDialog(model: ScreenModel,current: Slot?,hourly: Boolean,mode: Mode,s
                                 ForecastModel.AUTO -> "Авто · Open-Meteo"
                                 ForecastModel.GFS -> "GFS · NOAA"
                                 ForecastModel.ECMWF -> "ECMWF · IFS"
+                                ForecastModel.ICON -> "ICON · DWD"
+                                ForecastModel.GEM -> "GEM · Канада"
+                                ForecastModel.ARPEGE -> "ARPEGE · Франция"
+                                ForecastModel.MET -> "MET.no · смесь"
                             },color=if(active) colors.primary else colors.onSurface,fontWeight=FontWeight.Bold)
                             if(slot!=null) Text(units.temp(slot.w.temp).deg() + if(slot.day) " / ${units.temp(slot.night).deg()}" else "",
                                 fontWeight=FontWeight.Bold,color=colors.onSurface)
+                        }
+                        report?.forecast?.hours?.lastOrNull { it.temp!=null }?.let {
+                            Text("Температура до ${it.format("dd.MM HH:mm")}",fontSize=12.sp,color=colors.onSurfaceVariant)
                         }
                         if(slot==null) Text(if(model.comparing && report==null) "Загрузка…" else "Нет данных для периода")
                         else {

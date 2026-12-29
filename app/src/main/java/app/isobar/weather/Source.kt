@@ -1,6 +1,7 @@
 package app.isobar.weather
 
 import android.app.Application
+import android.content.SharedPreferences
 import androidx.compose.runtime.*
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -15,6 +16,26 @@ data class City(val name: String, val lat: Double, val lon: Double, val region: 
     val key get() = "$lat,$lon"
 }
 
+internal fun savedCity(name:String?,lat:String?,lon:String?)=City(name ?: "Костанай",
+    lat?.toDoubleOrNull() ?: 53.21435,lon?.toDoubleOrNull() ?: 63.62463)
+
+internal fun SharedPreferences.place()=savedCity(getString("name",null),getString("lat",null),getString("lon",null))
+internal fun SharedPreferences.source():ForecastModel {
+    val api=getString("forecastModel",null)
+    return ForecastModel.entries.find { it.api==api } ?: ForecastModel.AUTO
+}
+
+internal fun parseCities(json:String):List<City> {
+    val array=JSONArray(json)
+    return List(array.length()) { i ->
+        val obj=array.getJSONObject(i)
+        City(obj.getString("name"),obj.getDouble("lat"),obj.getDouble("lon"),obj.optString("region")).also {
+            require(it.name.isNotBlank() && it.name.length<=512 && it.lat in -90.0..90.0 && it.lon in -180.0..180.0)
+        }
+    }
+}
+internal fun SharedPreferences.cities()=runCatching { parseCities(getString("favorites",null) ?: "[]") }.getOrDefault(emptyList())
+
 fun List<City>.neighbor(current: City, forward: Boolean): City? {
     if (isEmpty()) return null
     val i = indexOfFirst { it.key == current.key }
@@ -27,12 +48,36 @@ fun List<City>.toggled(place: City): List<City> =
     if (any { it.key==place.key }) filterNot { it.key==place.key } else this + place
 
 enum class ForecastModel(val label: String,val api: String) {
-    AUTO("Авто","best_match"), GFS("GFS","gfs_global"), ECMWF("ECMWF","ecmwf_ifs025");
+    AUTO("Авто","best_match"), GFS("GFS","gfs_global"), ECMWF("ECMWF","ecmwf_ifs025"),
+    ICON("ICON","icon_global"), GEM("GEM","gem_global"), ARPEGE("ARPEGE","meteofrance_arpege_world"),
+    MET("MET.no","metno_seamless");
 
     fun suffix(city: City) = if(this==AUTO) ":${city.key}" else ":$api:${city.key}"
 }
 
 data class Report(val raw: String,val forecast: Forecast,val stamp: Long)
+
+internal const val BACKGROUND_REUSE_MS=5*60000L
+internal fun Map<String,*>.cacheStamp(suffix:String)=
+    maxOf(this["updated$suffix"] as? Long ?: 0L,this["widgetStamp$suffix"] as? Long ?: 0L)
+
+internal fun Map<String,*>.cachedReport(suffix:String,existing:Report?=null,
+                                        decode:(String)->Forecast=OpenMeteo::decode):Report? {
+    val appStamp=this["updated$suffix"] as? Long ?: 0L
+    val widgetStamp=this["widgetStamp$suffix"] as? Long ?: 0L
+    fun read(key:String,stamp:Long):Report? {
+        if(existing!=null && existing.stamp>=stamp) return existing
+        val raw=this["$key$suffix"] as? String ?: return null
+        return runCatching { Report(raw,decode(raw),stamp) }.getOrNull()
+    }
+    if(widgetStamp>appStamp) read("widgetCache",widgetStamp)?.let { return it }
+    return read("cache",appStamp) ?: existing
+}
+
+internal fun Report.fresh(now:Long=System.currentTimeMillis()):Boolean {
+    val time=forecast.now.time
+    return now-stamp in 0..3599999 && time.toLocalDate()==Instant.ofEpochMilli(now).atZone(time.zone).toLocalDate()
+}
 
 interface WeatherSource {
     fun search(query: String): List<City>
@@ -45,6 +90,7 @@ object OpenMeteo : WeatherSource {
         val connection = URL(url).openConnection() as HttpURLConnection
         connection.connectTimeout = 8000
         connection.readTimeout = 12000
+        connection.setRequestProperty("User-Agent","IsobarAndroid/1.2 (+https://github.com/SlamTGK/Isobar)")
         return try { connection.inputStream.bufferedReader().use { it.readText() } }
         finally { connection.disconnect() }
     }
@@ -103,29 +149,23 @@ object OpenMeteo : WeatherSource {
         }
         val h = json.getJSONObject("hourly")
         val hours = List(h.getJSONArray("time").length()) { read(h, it) }
-        require(hours.size >= 24)
-        return Forecast(read(json.getJSONObject("current")), hours)
+        val current=read(json.getJSONObject("current"))
+        require(hours.size >= 24 && (current.temp!=null || hours.any { it.time>=current.time && it.temp!=null }))
+        return Forecast(current, hours)
     }
 }
 
 class ScreenModel(app: Application) : AndroidViewModel(app) {
     val prefs = app.getSharedPreferences("weather", 0)
     val source: WeatherSource = OpenMeteo
-    var city by mutableStateOf(City(prefs.getString("name", null) ?: "Костанай",
-        prefs.getString("lat", null)?.toDouble() ?: 53.21435,
-        prefs.getString("lon", null)?.toDouble() ?: 63.62463, prefs.getString("region",null).orEmpty()))
+    var city by mutableStateOf(prefs.place().copy(region=prefs.getString("region",null).orEmpty()))
+        private set
     var favorites by mutableStateOf(runCatching {
-        val saved = JSONArray(prefs.getString("favorites",null) ?: return@runCatching listOf(city))
-        List(saved.length()) { i ->
-            val c = saved.getJSONObject(i)
-            City(c.getString("name"),c.getDouble("lat"),c.getDouble("lon"),c.optString("region"))
-        }
+        parseCities(prefs.getString("favorites",null) ?: return@runCatching listOf(city))
     }.getOrElse { listOf(city) })
         private set
     var retryCity = city
-    var selectedModel by mutableStateOf(ForecastModel.entries.firstOrNull {
-        it.api==prefs.getString("forecastModel",null)
-    } ?: ForecastModel.AUTO)
+    var selectedModel by mutableStateOf(prefs.source())
         private set
     var retryModel = selectedModel
     var reports by mutableStateOf<Map<ForecastModel,Report>>(emptyMap())
@@ -133,42 +173,54 @@ class ScreenModel(app: Application) : AndroidViewModel(app) {
     var comparing by mutableStateOf(false)
     private var comparisonJob: Job?=null
     var data by mutableStateOf<Forecast?>(null)
+    var previousReport by mutableStateOf<Forecast?>(null)
+        private set
     var loading by mutableStateOf(false)
     var message by mutableStateOf("")
     var updated by mutableLongStateOf(prefs.getLong("updated", 0))
     var demoMode by mutableStateOf(false)
 
     init {
-        if (!prefs.contains("favorites")) saveFavorites()
+        if (!prefs.contains("favorites")) prefs.edit().putString("favorites",encodedFavorites()).apply()
         refresh(city, true)
     }
 
     fun toggleFavorite(place: City) {
         favorites = favorites.toggled(place)
-        saveFavorites()
-        val edit = prefs.edit()
+        val edit = prefs.edit().putString("favorites",encodedFavorites())
         if (favorites.none { it.key==place.key }) {
             ForecastModel.entries.forEach { mode ->
                 edit.remove("cache${mode.suffix(place)}").remove("updated${mode.suffix(place)}")
+            }
+            val plan=Schedule.decode(prefs.getString("schedule",null))
+            if(place.key in plan.extra) edit.putString("schedule",plan.copy(extra=plan.extra-place.key).encode())
+            for((key,value) in prefs.all) if(key.startsWith("instance:")) {
+                val style=WidgetStyle.decode(value as? String)
+                if(style.city==place.key) edit.putString(key,style.copy(city="").encode())
             }
         } else if (place.key==city.key) {
             edit.putString("cache${selectedModel.suffix(place)}",prefs.getString("cache",null))
                 .putLong("updated${selectedModel.suffix(place)}",updated)
         }
         edit.apply()
+        getApplication<Application>().updateWidgets(true)
     }
 
-    private fun saveFavorites() {
+    private fun encodedFavorites():String {
         val saved = JSONArray()
         favorites.forEach {
             saved.put(JSONObject().put("name",it.name).put("lat",it.lat).put("lon",it.lon).put("region",it.region))
         }
-        prefs.edit().putString("favorites",saved.toString()).apply()
+        return saved.toString()
     }
 
     private fun display(place: City, report: Report, mode: ForecastModel) {
         val (raw,forecast,stamp)=report
         val changed=city.key!=place.key || selectedModel!=mode
+        val oldCity=city
+        val oldModel=selectedModel
+        if(changed) previousReport=null
+        else if(stamp>updated && data!=null) previousReport=data
         if (place.key!=city.key) reports=emptyMap()
         selectedModel=mode
         reports=reports+(mode to report)
@@ -179,45 +231,46 @@ class ScreenModel(app: Application) : AndroidViewModel(app) {
             .putString("forecastModel",mode.api)
             .putString("name",place.name).putString("lat",place.lat.toString())
             .putString("lon",place.lon.toString()).putString("region",place.region)
-        if(changed || stamp>=prefs.getLong("widgetStamp",0)) edit.remove("widgetStamp").remove("widgetCache")
+        val backgroundStamp=prefs.getLong("widgetStamp",0)
+        if(changed && backgroundStamp>prefs.getLong("updated",0) && favorites.any { it.key==oldCity.key }) {
+            val oldSuffix=oldModel.suffix(oldCity)
+            prefs.getString("widgetCache",null)?.let {
+                edit.putString("cache$oldSuffix",it).putLong("updated$oldSuffix",backgroundStamp)
+            }
+        }
+        if(changed || stamp>=backgroundStamp) edit.remove("widgetStamp").remove("widgetCache")
         if (favorites.any { it.key==place.key }) {
             edit.putString("cache${mode.suffix(place)}",raw).putLong("updated${mode.suffix(place)}",stamp)
         }
         edit.apply()
-        getApplication<Application>().updateWidgets()
+        getApplication<Application>().updateWidgets(reschedule=changed)
+        if(Schedule.decode(prefs.getString("schedule",null)).status)
+            getApplication<Application>().showTemperature(forecast,place,Appearance.decode(prefs.getString("appearance",null)).units,stamp)
     }
 
     fun resumeForecast() {
         if(prefs.getLong("widgetStamp",0)>updated) refresh(initial=true)
-        else if(System.currentTimeMillis()-updated !in 0..3599999) refresh()
+        else if(reports[selectedModel]?.fresh()!=true) refresh()
     }
 
-    private suspend fun cached(suffix: String): Report? = withContext(Dispatchers.IO) {
-        val snapshot=prefs.all
-        val stamp=snapshot["updated$suffix"] as? Long ?: 0L
-        val widgetStamp=snapshot["widgetStamp"] as? Long ?: 0L
-        fun decode(key:String,time:Long):Report? {
-            val raw=snapshot[key] as? String ?: return null
-            return runCatching { Report(raw,source.decode(raw),time) }.getOrNull()
-        }
-        if(suffix.isEmpty() && widgetStamp>stamp)
-            decode("widgetCache",widgetStamp)?.let { return@withContext it }
-        decode("cache$suffix",stamp)
+    private suspend fun cached(suffix:String,existing:Report?=null):Report? = withContext(Dispatchers.IO) {
+        prefs.all.cachedReport(suffix,existing,source::decode)
     }
 
     private suspend fun download(place: City,mode: ForecastModel): Report = withContext(Dispatchers.IO) {
         val raw=source.fetch(place,mode)
         val forecast=source.decode(raw)
-        require(forecast.now.temp!=null || forecast.hours.any { it.temp!=null })
         Report(raw,forecast,System.currentTimeMillis())
     }
 
-    private fun Report.fresh() = System.currentTimeMillis()-stamp in 0..3599999
-
     suspend fun overlay(mode: ForecastModel): Forecast? {
         val place=city
-        val saved=reports[mode] ?: cached(mode.suffix(place))
-        if(saved!=null && saved.fresh() && saved.stamp>=updated-60000) return saved.forecast
+        val saved=cached(mode.suffix(place),reports[mode])
+        if(city.key!=place.key) return null
+        if(saved!=null && saved.fresh() && saved.stamp>=updated-60000) {
+            if(saved.stamp>(reports[mode]?.stamp ?: 0)) reports=reports+(mode to saved)
+            return saved.forecast
+        }
         val report=try { download(place,mode) }
             catch(e: CancellationException) { throw e }
             catch(_: Exception) { return null }
@@ -233,10 +286,13 @@ class ScreenModel(app: Application) : AndroidViewModel(app) {
         comparisonJob=viewModelScope.launch {
             try {
                 coroutineScope {
-                    ForecastModel.entries.forEach { mode ->
+                    availableModels().forEach { mode ->
                         launch load@{
-                            val saved=reports[mode] ?: cached(mode.suffix(place))
-                            if (saved!=null) reports=reports+(mode to saved)
+                            val saved=cached(if(mode==selectedModel) "" else mode.suffix(place),reports[mode])
+                            if(saved!=null && saved.stamp>(reports[mode]?.stamp ?: 0)) {
+                                if(mode==selectedModel) display(place,saved,mode)
+                                else reports=reports+(mode to saved)
+                            }
                             if (saved?.fresh()==true) return@load
                             val report=try { download(place,mode) }
                                 catch (e: CancellationException) { throw e }
@@ -250,6 +306,11 @@ class ScreenModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun availableModels(features:Features=Features.decode(prefs.getString("features",null))):List<ForecastModel> {
+        return if(Feature.MODELS in features) ForecastModel.entries
+            else ForecastModel.entries.filter { it.ordinal<3 || it==selectedModel }
+    }
+
     fun refresh(place: City = city, initial: Boolean = false, mode: ForecastModel=selectedModel) {
         if (loading) return
         comparisonJob?.cancel()
@@ -261,7 +322,7 @@ class ScreenModel(app: Application) : AndroidViewModel(app) {
             try {
                 if (initial || place.key!=city.key || mode!=selectedModel) {
                     val saved=if (initial) cached("") else
-                        reports[mode]?.takeIf { city.key==place.key } ?: cached(mode.suffix(place))
+                        cached(mode.suffix(place),reports[mode]?.takeIf { city.key==place.key })
                     if (saved!=null) {
                         display(place,saved,mode)
                         if (saved.forecast.now.sun!=null && saved.raw.contains("\"snow_depth\"") && saved.fresh()) return@launch

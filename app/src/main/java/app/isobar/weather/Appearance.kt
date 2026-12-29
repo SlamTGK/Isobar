@@ -67,9 +67,10 @@ fun parseRows(encoded: String?) = encoded.orEmpty().mapNotNull { it.digitToIntOr
     .takeIf { it.size==defaultRows.size && it.toSet()==defaultRows.toSet() } ?: defaultRows
 
 data class Appearance(val palette: Int=0, val font: Int=13, val height: Int=0,
-                      val stroke: Int=2, val units: Units=Units()) {
+                      val stroke: Int=2, val units: Units=Units(),val theme:Int=0,
+                      val accent:Int=-1,val line:Int=-1,val night:Int=-1,val gust:Int=-1,val icons:Int=0) {
     fun encode() = listOf(palette,font,height,stroke,units.wind.ordinal,
-        units.fahrenheit,units.hpa,units.inches,units.miles).joinToString(":")
+        units.fahrenheit,units.hpa,units.inches,units.miles,theme,accent,line,night,gust,icons).joinToString(":")
 
     companion object {
         fun decode(encoded: String?,large: Boolean=false): Appearance {
@@ -77,10 +78,13 @@ data class Appearance(val palette: Int=0, val font: Int=13, val height: Int=0,
             if(encoded==null) return fallback
             return runCatching {
                 val v=encoded.split(':')
+                fun color(i:Int)=v.getOrNull(i)?.toIntOrNull()?.takeIf { it in 0..5 } ?: -1
                 Appearance(v[0].toInt().coerceIn(0,3),v[1].toInt().coerceIn(11,17),
                     v[2].toInt().coerceIn(-20,60),v[3].toInt().coerceIn(1,4),
                     Units(v[5].toBooleanStrict(),WindUnit.entries[v[4].toInt()],
-                        v[6].toBooleanStrict(),v[7].toBooleanStrict(),v[8].toBooleanStrict()))
+                        v[6].toBooleanStrict(),v[7].toBooleanStrict(),v[8].toBooleanStrict()),
+                    v.getOrNull(9)?.toIntOrNull()?.coerceIn(0,2) ?: 0,color(10),color(11),color(12),color(13),
+                    v.getOrNull(14)?.toIntOrNull()?.coerceIn(0,2) ?: 0)
             }.getOrDefault(fallback)
         }
     }

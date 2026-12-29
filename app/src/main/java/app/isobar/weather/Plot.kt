@@ -65,12 +65,13 @@ fun Modifier.verticalSwipe(down: (() -> Unit)?, up: (() -> Unit)? = null): Modif
     }
 }
 
-fun DrawScope.symbol(w: Weather, center: Offset, width: Float, daily: Boolean = false) {
+fun DrawScope.symbol(w: Weather, center: Offset, width: Float, daily: Boolean = false,icons:Int=0,accent:Color=Color.White) {
     val code = w.code ?: return
     val s = width / 24f
     fun p(x: Float, y: Float) = center + Offset((x-12)*s, (y-12)*s)
-    val gold = Color(0xffffc663)
-    val cloud = Color(0xffa6c6e7)
+    fun tint(normal:Long,pastel:Long)=when(icons) { 1 -> Color(pastel); 2 -> accent; else -> Color(normal) }
+    val gold = tint(0xffffc663,0xffffa497)
+    val cloud = tint(0xffa6c6e7,0xffac9edc)
     if (code < 3) {
         val origin = if (code == 0) center else p(9f,9f)
         if (!daily && (if(w.sun!=null) w.isNight() else w.time.hour !in 7..18)) {
@@ -78,7 +79,7 @@ fun DrawScope.symbol(w: Weather, center: Offset, width: Float, daily: Boolean = 
                 moveTo(0f,-8*s); cubicTo(-13*s,-6*s,-6*s,14*s,9*s,5*s)
                 cubicTo(1*s,6*s,-2*s,-2*s,0f,-8*s)
             }
-            translate(origin.x,origin.y) { drawPath(moon, Color(0xff99abfc)) }
+            translate(origin.x,origin.y) { drawPath(moon,tint(0xff99abfc,0xffe2a7cc)) }
         } else {
             drawCircle(gold,5*s,origin)
             repeat(8) {
@@ -96,7 +97,7 @@ fun DrawScope.symbol(w: Weather, center: Offset, width: Float, daily: Boolean = 
             when (code) {
                 45,48 -> drawLine(cloud,p(5f,19f),p(20f,19f),s)
                 in 71..77,85,86 -> drawCircle(cloud,1.4f*s,p(x,20f))
-                else -> drawLine(if (code >= 95) gold else Color(0xff409efa),
+                else -> drawLine(if (code >= 95) gold else tint(0xff409efa,0xff62babb),
                     p(x,18f),p(x-1,21f),1.6f*s,StrokeCap.Round)
             }
         }
@@ -229,7 +230,7 @@ fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Metric, ink
         val freezing=units.temp(0.0)!!
         if (temperature && Feature.ZERO in features && freezing in low..high && numbers.isNotEmpty()) drawLine(faint, Offset(0f,y(freezing)),Offset(size.width,y(freezing)),d,
             pathEffect=PathEffect.dashPathEffect(floatArrayOf(4*d,5*d)))
-        val palette=palette(style.palette,ink.luminance()>.5f)
+        val palette=style.colors(ink.luminance()>.5f)
         val blue = palette.night
         val secondary = if(metric==Metric.WIND) palette.gust else blue
         fun series(points: List<Offset?>, color: Color, dashed: Boolean) {
@@ -322,7 +323,7 @@ fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Metric, ink
             rows.forEachIndexed { j, row ->
                 val yy = rowTop+(j+.5f)*rowHeight*d
                 when (row) {
-                    3 -> symbol(w, Offset(x,yy), min(cell*.94f,26*d),slot.day)
+                    3 -> symbol(w, Offset(x,yy), min(cell*.94f,26*d),slot.day,style.icons,palette.main)
                     4 -> {
                         text(w.direction.arrow(),x,yy-7*d,color,15f)
                         text(units.speed(w.speed).number(),x,yy+7*d,color,12f)

@@ -6,7 +6,7 @@ import org.junit.Test
 class CitiesTest {
     @Test fun forecastKeysSeparateCitiesAndModels() {
         val keys=ForecastModel.entries.flatMap { listOf(it.suffix(a),it.suffix(b)) }
-        assertEquals(6,keys.distinct().size)
+        assertEquals(2*ForecastModel.entries.size,keys.distinct().size)
         assertEquals(":${a.key}",ForecastModel.AUTO.suffix(a))
     }
     @Test fun nearbyFallbackDoesNotGuessDistantCities() {

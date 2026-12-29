@@ -19,7 +19,10 @@ enum class Feature(val title:String) {
     SNOW("Высота снега"), SOIL("Температура поверхности почвы"), UV("УФ-индекс"),
     AIR("Качество воздуха · AQI, PM2.5 и PM10"), POLLEN("Пыльца растений"),
     KP("Kp и магнитные бури"), QUAKES("Землетрясения за сутки"),
-    MAP("Карта погоды")
+    MAP("Карта погоды"),
+    BRIEF("Умная сводка"), MODELS("Дополнительные модели"),
+    ACCURACY("Точность прогнозов за 30 дней"),
+    COMPACT("Компактная сводка"), SWIPE("Листать показатели свайпом по шапке")
 }
 
 data class Features(
@@ -85,6 +88,10 @@ fun FeaturePanel(section:Int,f:Features,change:(Features)->Unit) {
             }
         }
         5 -> {
+            switches(listOf(Feature.BRIEF,Feature.MODELS))
+            hint("ICON, GEM, ARPEGE и MET.no через Open-Meteo. Горизонт и доступные показатели зависят от модели.")
+            switches(listOf(Feature.ACCURACY))
+            hint("При сравнении моделей сохраняем прогнозы на телефоне. Для сверки передаём район города в NOAA Aviation Weather (METAR).")
             hint("Под графиками · для выбранного времени")
             switches(Feature.entries.subList(Feature.LUNAR.ordinal,Feature.AIR.ordinal))
             hint("Дополнительные запросы: воздух и пыльца — Open-Meteo CAMS по координатам города, Kp — NOAA, землетрясения — USGS. Доступность зависит от региона.")
