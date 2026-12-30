@@ -167,6 +167,30 @@ internal fun ComparisonChart(ranks:List<Rank>,model:ScreenModel,source:String,le
     }
     var index by remember(ranks) { mutableIntStateOf(0) }
     Strip(ranks.map { it.model.label },index) { index=it }
+    if(Feature.MAE in Features.decode(model.prefs.getString("features",null))) {
+        val daysWithChecks=remember(ranks,index,zone) {
+            ranks[index].pairs.groupBy { it.t.date(zone) }.toSortedMap().mapValues { (_,checks) ->
+                checks.map { abs(it.delta) }.average() to checks.size
+            }.entries.toList()
+        }
+        if(daysWithChecks.isNotEmpty()) {
+            var day by remember(daysWithChecks) { mutableIntStateOf(daysWithChecks.lastIndex) }
+            val (date,summary)=daysWithChecks[day]
+            Text("Средняя абсолютная ошибка · $date · ${summary.first.fmt()} °C · проверок: ${summary.second}",fontSize=13.sp)
+            val peak=daysWithChecks.maxOf { it.value.first }.coerceAtLeast(.1)
+            val tint=MaterialTheme.colorScheme.primary
+            Canvas(Modifier.fillMaxWidth().height(72.dp).pointerInput(daysWithChecks) {
+                detectTapGestures { day=(it.x*daysWithChecks.size/size.width).toInt().coerceIn(daysWithChecks.indices) }
+            }) {
+                val width=size.width/daysWithChecks.size
+                daysWithChecks.forEachIndexed { i,item ->
+                    val h=max(1f,(size.height*item.value.first/peak).toFloat())
+                    drawRect(tint.copy(alpha=if(i==day) 1f else .45f),Offset(width*(i+.1f),size.height-h),Size(width*.8f,h))
+                }
+            }
+            Text("Только дни с проверками. Нажмите столбец для выбора даты.",fontSize=12.sp)
+        }
+    }
     val options=remember(ranks,index,extra) {
         extra+ranks.filterIndexed { i,_ -> i!=index }.associate { r -> r.model.label to r.pairs.associate { it.t to it.predicted } }
     }

@@ -23,7 +23,14 @@ enum class Feature(val title:String) {
     BRIEF("Умная сводка"), MODELS("Дополнительные модели"),
     ACCURACY("Точность прогнозов"),
     COMPACT("Компактная сводка"), SWIPE("Листать показатели свайпом по шапке"),
-    QUICK("Погода за окном на главном экране"), AGREEMENT("Согласие моделей на главном экране")
+    QUICK("Погода за окном на главном экране"), AGREEMENT("Согласие моделей на главном экране"),
+    THERMAL("Цвет линии по температуре"), SHADE("Заливка под температурой"),
+    BAND("Коридор температур моделей"), SOURCE_ROW("Источники температуры"),
+    WET_COLOR("Цвет по типу осадков"), SUN_ROW("Полоса светового дня"),
+    CLEAR("Мягкая сетка, границы недель и ореол курсора"),
+    EXTREMES("Выделять максимум и минимум температуры"), CROSS("Отметки перехода через 0 °C"),
+    SPARSE("Только значимые подписи"), CURSOR("Подписи только у курсора"),
+    MAE("График средней ошибки по дням в «Точности»")
 }
 
 data class Features(
@@ -69,6 +76,17 @@ internal fun FeaturePanel(section:FeatureGroup,f:Features,change:(Features)->Uni
         }
         FeatureGroup.GRAPH -> {
             switches(Feature.entries.takeWhile { it!=Feature.LUNAR })
+            switches(listOf(Feature.THERMAL,Feature.SHADE,Feature.BAND,Feature.SOURCE_ROW))
+            hint("Коридор загружает включённые модели. Границы — их минимум и максимум, не гарантия точности. Коснитесь столбца для подробностей.")
+            switches(listOf(Feature.WET_COLOR,Feature.SUN_ROW,Feature.CLEAR,Feature.EXTREMES,Feature.CROSS))
+            hint("Осадки в час пика: синий — дождь, светлый — снег, бирюзовый — смесь дождя и снега, фиолетовый — ледяные осадки, оранжевый — гроза, серый — тип неизвестен.")
+            listOf(Feature.SPARSE,Feature.CURSOR).forEach { item ->
+                Toggle(item.title,item in f) {
+                    change(f.copy(enabled=(f.enabled-Feature.SPARSE-Feature.CURSOR)+if(item in f) emptySet() else setOf(item)))
+                }
+            }
+            hint("Оба выключены — все подписи. Включите «Значения на графике» в строках. Изменчивость требует накопленных прогнозов в «Точности».")
+            switches(listOf(Feature.MAE))
             hint("Выберите вкладки графиков. Закреплённые графики видны вместе с основным и используют один курсор. Линия Луны показывает долю освещённого диска.")
             Metric.entries.forEach { m ->
                 val visible=m in f.tabs

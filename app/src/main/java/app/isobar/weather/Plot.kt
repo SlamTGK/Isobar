@@ -113,9 +113,10 @@ fun Options.plotRows(metric: Metric) = order.filter {
 }
 
 @Composable
-fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Metric, ink: Color, faint: Color,
+internal fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Metric, ink: Color, faint: Color,
          accent: Color, compact: Boolean, overlay: List<Slot?>, overlayColor: Color,
          refresh: (() -> Unit)?, features:Features, small:Boolean=false,
+         band:List<Band> = emptyList(),sources:List<String> = emptyList(),
          zoom:((Int)->Unit)?=null,choose: (Int) -> Unit) {
     if (slots.isEmpty()) return
     val rows = if(small) emptyList() else options.plotRows(metric)
@@ -132,7 +133,9 @@ fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Metric, ink
         if(temperature && Feature.FEELS in features) slots.map { units.temp(it.w.feels) to units.temp(it.feelsNight) }
         else emptyList()
     }
-    val numbers=remember(values,extra,feels) { (values+extra+feels).flatMap { listOfNotNull(it.first,it.second) } }
+    val ranges=if(temperature) band else emptyList()
+    val numbers=remember(values,extra,feels,ranges) { (values+extra+feels).flatMap { listOfNotNull(it.first,it.second) }+
+        ranges.flatMap { listOfNotNull(it.main?.low,it.main?.high,it.night?.low,it.night?.high) } }
     val ticks=remember(slots) {
         val longPeriod=slots.none { it.day } && slots.sumOf { it.span }>24
         slots.map { slot ->
@@ -202,7 +205,8 @@ fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Metric, ink
         }
         val top = 34*d
         val bottom = (190-reduction)*d
-        val line = faint.copy(alpha=.16f)
+        val clear=Feature.CLEAR in features
+        val line = faint.copy(alpha=if(clear) .09f else .16f)
         if(Feature.NIGHT in features) slots.forEachIndexed { i,s ->
             if(!s.day) repeat(s.span) { h ->
                 if(s.w.copy(time=s.w.time.plusHours(h.toLong())).isNight())
@@ -218,10 +222,11 @@ fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Metric, ink
         for (i in 1 until n) {
             val midnight = slots[i].day != slots[i-1].day ||
                 (!slots[i].day && slots[i].w.time.dayOfYear != slots[i-1].w.time.dayOfYear)
-            drawLine(if (midnight) faint.copy(alpha=.5f) else line,Offset(i*cell,0f),Offset(i*cell,size.height),.6f*d)
+            val monday=clear && slots[i].day && slots[i].w.time.dayOfWeek.value==1
+            drawLine(if (midnight || monday) faint.copy(alpha=.5f) else line,Offset(i*cell,0f),Offset(i*cell,size.height),if(monday) d else .6f*d)
         }
-        val low = if(metric==Metric.WIND) 0 else numbers.minOrNull() ?: 0
-        val high = numbers.maxOrNull() ?: 0
+        val low = if(metric in listOf(Metric.WIND,Metric.CHANCE,Metric.CHANGE,Metric.SNOWFALL)) 0 else numbers.minOrNull() ?: 0
+        val high = if(metric==Metric.CHANCE) 100 else numbers.maxOrNull() ?: 0
         fun y(v: Int) = if (high==low) (top+bottom)/2 else top+(bottom-top)*(high-v)/(high-low)
         repeat(4) {
             val yy = top+(bottom-top)*it/3
@@ -233,6 +238,52 @@ fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Metric, ink
         val palette=style.colors(ink.luminance()>.5f)
         val blue = palette.night
         val secondary = if(metric==Metric.WIND) palette.gust else blue
+        val dark=ink.luminance()>.5f
+        val thermal=temperature && Feature.THERMAL in features
+        fun heat(value:Float):Color {
+            val c=if(units.fahrenheit) (value-32)/1.8f else value
+            val levels=listOf(-40,-30,-15,0,10,20,30,40)
+            val colors=listOf(0xffb675ff,0xff687aff,0xff40aeff,0xff38d9e5,0xff57d993,0xffffda56,0xffff9238,0xfffa4949)
+            val i=levels.indexOfLast { it<=c }.coerceIn(0,6)
+            val result=lerp(Color(colors[i]),Color(colors[i+1]),((c-levels[i])/(levels[i+1]-levels[i])).coerceIn(0f,1f))
+            return if(dark) result else lerp(result,Color.Black,.3f)
+        }
+        fun Path.connect(a:Offset,b:Offset) {
+            val mid=(a.x+b.x)/2
+            if(options.on(0)) cubicTo(mid,a.y,mid,b.y,b.x,b.y) else lineTo(b.x,b.y)
+        }
+        fun area(a:Offset,b:Offset,c:Offset,e:Offset,brush:Brush) {
+            val p=Path()
+            p.moveTo(a.x,a.y)
+            p.connect(a,b)
+            p.lineTo(c.x,c.y)
+            p.connect(c,e)
+            p.close()
+            drawPath(p,brush)
+        }
+        val offset = when (options.mode) { Mode.DOUBLE -> 0f; Mode.SMALL -> .125f; else -> .25f }
+        fun envelope(nights:Boolean) {
+            var prev:Pair<Offset,Offset>?=null
+            val brush=SolidColor(accent.copy(alpha=.19f))
+            fun add(x:Float,r:Spread?) {
+                val point=r?.let { Offset(x,y(it.high)) to Offset(x,y(it.low)) }
+                val a=prev
+                if(a!=null && point!=null) area(a.first,point.first,point.second,a.second,brush)
+                if(point!=null) drawLine(accent.copy(alpha=.27f),point.first,point.second,d)
+                prev=point
+            }
+            ranges.forEachIndexed { i,r ->
+                val shift=if(slots[i].day) offset*cell else 0f
+                if(!nights) add(cx(i)-shift,r.main)
+                if(slots[i].day && (!double || nights)) add(cx(i)+shift,r.night)
+            }
+        }
+        envelope(false)
+        if(double) envelope(true)
+        val primary=values.flatMap { listOfNotNull(it.first,it.second) }
+        val maxValue=primary.maxOrNull()
+        val minValue=primary.minOrNull()
+        val shade=Brush.verticalGradient(listOf(accent.copy(alpha=.19f),Color.Transparent),top,bottom)
         fun series(points: List<Offset?>, color: Color, dashed: Boolean) {
             val path = Path()
             var prev: Offset? = null
@@ -240,23 +291,34 @@ fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Metric, ink
                 val a = prev
                 if (pt != null) {
                     if (a == null) path.moveTo(pt.x,pt.y)
-                    else if (options.on(0)) {
-                        val m = (pt.x+a.x)/2
-                        path.cubicTo(m,a.y,m,pt.y,pt.x,pt.y)
-                    } else path.lineTo(pt.x,pt.y)
+                    else {
+                        path.connect(a,pt)
+                        if(temperature && !dashed && Feature.SHADE in features)
+                            area(a,pt,Offset(pt.x,bottom),Offset(a.x,bottom),shade)
+                        if(temperature && !dashed && Feature.CROSS in features && freezing in low..high) {
+                            val z=y(freezing)
+                            if((a.y>z)!=(pt.y>z)) {
+                                val ratio=(z-a.y)/(pt.y-a.y)
+                                val t=if(options.on(0)) .5f-sin(asin((1-2*ratio).coerceIn(-1f,1f))/3) else ratio
+                                val x=if(options.on(0)) t*(1.5f-1.5f*t+t*t) else t
+                                drawCircle(ink,3*d,Offset(a.x+x*(pt.x-a.x),z))
+                            }
+                        }
+                    }
+                    if(!dashed && clear && (pt.x/cell).toInt()==selected) drawCircle(color.copy(alpha=.24f),8*d,pt)
                     if (dashed && a==null) drawCircle(color,1.4f*d,pt)
                     if (!dashed && (options.on(8) || (pt.x/cell).toInt()==selected || a==null))
                         drawCircle(color,if ((pt.x/cell).toInt()==selected) 3.5f*d else 2*d,pt)
                 }
                 prev = pt
             }
-            drawPath(path,color,style=Stroke(if(dashed) 1.5f*d else style.stroke*d,cap=StrokeCap.Round,join=StrokeJoin.Round,
+            val brush=if(!dashed && thermal) Brush.verticalGradient((0..64).map { heat(high-(high-low)*it/64f) },top,bottom) else SolidColor(color)
+            drawPath(path,brush,style=Stroke(if(dashed) 1.5f*d else style.stroke*d,cap=StrokeCap.Round,join=StrokeJoin.Round,
                 pathEffect=if(dashed) PathEffect.dashPathEffect(floatArrayOf(4*d,4*d)) else null))
         }
         fun curves(data: List<Pair<Int?,Int?>>, dashed: Boolean, tint:Color=overlayColor) {
             val single = mutableListOf<Offset?>()
             val nights = mutableListOf<Offset?>()
-            val offset = when (options.mode) { Mode.DOUBLE -> 0f; Mode.SMALL -> .125f; else -> .25f }
             data.forEachIndexed { i, (main,other) ->
                 val dayPair = temperature && slots[i].day
                 val shift = if (dayPair) offset*cell else 0f
@@ -292,11 +354,24 @@ fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Metric, ink
             val active = selected == i
             val color = if (active) accent else ink
             val font = style.font.toFloat()
-            if (options.on(1)) {
+            val cursor=active || (selected<0 && i==0)
+            val show=cursor || Feature.CURSOR !in features
+            if (options.on(1) && show) {
                 val (main,other)=values[i]
                 val sign=if(metric==Metric.WIND) 1 else -1
-                main?.let { text(it.number(), x,y(it)+sign*15*d,color,font) }
-                other?.let { text(it.number(),x,y(it)-sign*15*d,secondary,font) }
+                fun label(v:Int,second:Boolean,tint:Color) {
+                    fun near(j:Int)=values.getOrNull(j)?.let { if(second) it.second else it.first }
+                    val a=near(i-1)
+                    val b=near(i+1)
+                    val extreme=temperature && Feature.EXTREMES in features && maxValue!=minValue && (v==maxValue || v==minValue)
+                    if(!cursor && !extreme && Feature.SPARSE in features && a!=null && b!=null &&
+                        (v in min(a,b)..max(a,b)) && abs(v-a)<3) return
+                    val caption=if(metric==Metric.SNOWFALL) (v/10.0).fmt() else v.number()
+                    text(caption,x,y(v)+(if(second) -sign else sign)*15*d,
+                        if(extreme) (if(v==maxValue) Color(0xffed893e) else blue) else tint,if(extreme) font+2 else font)
+                }
+                main?.let { label(it,false,color) }
+                other?.let { label(it,true,secondary) }
                 if (!bars && main==null && other==null && numbers.isNotEmpty())
                     text("—",x,bottom,faint,font)
             }
@@ -308,9 +383,18 @@ fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Metric, ink
                 else if (mm>0) {
                     val origin = Offset(x-cell*.33f,baseline-max(h,2*d))
                     val bar = Size(cell*.66f,max(h,2*d))
-                    drawRoundRect(blue.copy(alpha=.25f+.0075f*(w.chance ?: 30)),origin,bar,CornerRadius(3*d))
+                    val wet=if(Feature.WET_COLOR !in features) blue
+                    else if(w.mixedWet && w.code !in 95..99) Color(0xff23bace)
+                    else when(w.code) {
+                        56,57,66,67 -> Color(0xffab72ee)
+                        in 71..77,85,86 -> if(dark) Color(0xffe3f4ff) else Color(0xff658699)
+                        in 95..99 -> Color(0xffed893e)
+                        in 51..65,in 80..82 -> Color(0xff438cf5)
+                        else -> faint
+                    }
+                    drawRoundRect(wet.copy(alpha=.25f+.0075f*(w.chance ?: 30)),origin,bar,CornerRadius(3*d))
                     if (w.chance == null) drawLine(ink,origin,origin+Offset(bar.width,bar.height),d)
-                    if(!bars || options.on(1)) text(units.amount(mm),x,origin.y-10*d,blue,if(bars) font else 11f)
+                    if(show && (!bars || options.on(1))) text(units.amount(mm),x,origin.y-10*d,wet,if(bars) font else 11f)
                 } else if (bars) {
                     drawLine(blue,Offset(x-cell*.28f,baseline),Offset(x+cell*.28f,baseline),2*d)
                 }
@@ -334,6 +418,26 @@ fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Metric, ink
                             if (row==9) blue else color,12f)
                     }
                 }
+            }
+            if(!small && Feature.SUN_ROW in features) {
+                val sun=w.sun
+                val rise=sun?.rise
+                val set=sun?.set
+                if(rise!=null && set!=null) {
+                    val yy=size.height-50*d
+                    drawLine(faint.copy(alpha=.26f),Offset(i*cell,yy),Offset((i+1)*cell,yy),4*d)
+                    val start=if(slot.day) 0 else w.time.toLocalTime().toSecondOfDay()
+                    val span=if(slot.day) 86400 else slot.span*3600
+                    fun pos(t:Int)=Offset(cell*(i+((t-start).toFloat()/span).coerceIn(0f,1f)),yy)
+                    val l=pos(rise.toSecondOfDay())
+                    val r=pos(set.toSecondOfDay())
+                    if(l.x<r.x) drawLine(Color(0xffefac36),l,r,4*d)
+                }
+            }
+            if(temperature && sources.isNotEmpty()) {
+                val key=sources[i].replace(Regex(" [0-9]+%"),"")
+                val hue=Color.hsv((key.hashCode() and 0xffff)%360f,.62f,if(dark) .96f else .68f)
+                if(key!="—") drawLine(hue,Offset(i*cell+d,size.height-3*d),Offset((i+1)*cell-d,size.height-3*d),4*d)
             }
             val weekend = w.time.dayOfWeek.value >= 6
             text(ticks[i].first,x,size.height-34*d,

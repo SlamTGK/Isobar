@@ -12,7 +12,8 @@ data class Weather(
     val chance: Int?, val clouds: Int?, val uv: Int?,
     val pressureHpa: Double? = null, val gust: Double? = null, val dew: Double? = null,
     val visibilityM: Int? = null, val sun: Daylight? = null,
-    val snowCm:Double?=null, val soil:Double?=null
+    val snowCm:Double?=null, val soil:Double?=null,
+    val snowfall:Double?=null,val liquid:Double?=null,val mixedWet:Boolean=false
 ) {
     val pressureMm: Int? get() = pressureHpa?.let { (it * 0.75006168).roundToInt() }
 }
@@ -22,11 +23,13 @@ data class Forecast(val now: Weather, val hours: List<Weather>) {
     internal val byDate by lazy { hours.groupBy { it.time.toLocalDate() } }
 }
 data class Slot(val w: Weather, val day: Boolean = false, val night: Double? = null, val span: Int = 1,
-                val feelsNight:Double?=null)
+                val feelsNight:Double?=null,val variation:Double?=null)
 enum class Metric(val label: String) {
     TEMP("°C"), PRESSURE("Давление"), WIND("Ветер"), HUMIDITY("Влажность"), RAIN("Осадки"),
     CLOUDS("Облачность"), UV("УФ-индекс"), DEW("Точка росы"), VISIBILITY("Видимость"),
-    SNOW("Снежный покров"), SOIL("Температура почвы"), MOON("Луна · освещённость");
+    SNOW("Снежный покров"), SOIL("Температура почвы"), MOON("Луна · освещённость"),
+    CHANCE("Вероятность осадков"), LIGHT("Световой день · мин"), CHANGE("Изменчивость температуры"),
+    SNOWFALL("Выпадет снега · см");
 
     fun lines(slot: Slot) = Units().lines(this,slot)
 }
@@ -59,6 +62,7 @@ fun Forecast.previous(slot:Slot):Slot? {
 // Open-Meteo timestamps precipitation at the end of each preceding hour.
 private fun Forecast.interval(start: ZonedDateTime, count: Int, sample: Weather): Slot {
     var sum=0.0
+    var snow:Double?=0.0
     var complete=true
     var chance:Int?=null
     var peakWet:Weather?=null
@@ -66,6 +70,7 @@ private fun Forecast.interval(start: ZonedDateTime, count: Int, sample: Weather)
     for(i in 1..count) {
         val hour=byTime[first+3600L*i]
         if(hour?.mm==null) complete=false else sum+=hour.mm
+        snow=hour?.snowfall?.let { amount -> snow?.plus(amount) }
         if(hour?.mm!=null && hour.mm>=.1 && hour.mm>(peakWet?.mm ?: 0.0)) peakWet=hour
         hour?.chance?.let { chance=max(chance ?: it,it) }
     }
@@ -74,7 +79,8 @@ private fun Forecast.interval(start: ZonedDateTime, count: Int, sample: Weather)
         complete && sample.code in 51..86 -> sample.skyCode()
         else -> sample.code
     }
-    return Slot(sample.copy(mm=if(complete) sum else null,chance=chance,code=code),span=count)
+    return Slot(sample.copy(mm=if(complete) sum else null,chance=chance,code=code,
+        snowfall=snow,liquid=null,mixedWet=(peakWet?.snowfall ?: 0.0)>0 && (peakWet?.liquid ?: 0.0)>0),span=count)
 }
 
 val hourPeriods = listOf(6,12,24,48,72)

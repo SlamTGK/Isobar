@@ -24,7 +24,7 @@ internal fun combineFields(base:Weather,thermal:Weather?,temp:Double?,wind:Weath
     }
     val feels=if(temp==heat.temp && air.speed==heat.speed && heat.humidity==base.humidity) heat.feels else null
     return base.copy(temp=temp,feels=feels,clouds=cloud.clouds,code=code,mm=rain.mm,chance=rain.chance,
-        speed=air.speed,gust=air.gust,direction=air.direction)
+        speed=air.speed,gust=air.gust,direction=air.direction,snowfall=rain.snowfall,liquid=rain.liquid)
 }
 
 internal fun activeSource(rows:List<Point>,pref:String,now:Long):String? {

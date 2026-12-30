@@ -96,6 +96,15 @@ internal class Journal private constructor(context:Context):SQLiteOpenHelper(con
             buildList { while(c.moveToNext()) add(Point.decode(c.getString(0),c.getLong(1),c.getInt(2),c.getLong(3),c.getString(4))) }
         }
     }
+    fun revisions(city:City,base:ForecastModel,from:Long):Map<Long,Double> {
+        val args=arrayOf(city.key,base.name,from.toString(),(from+17*86400).toString(),epoch().toString())
+        return readableDatabase.rawQuery("SELECT t,lead,issued,v FROM history WHERE city=? AND id=? AND t BETWEEN ? AND ? AND lead>=0 AND issued<=?",args).use { c ->
+            buildList {
+                while(c.moveToNext()) add(Point.decode(base.name,c.getLong(0),c.getInt(1),c.getLong(2),c.getString(3)))
+            }.revisionRanges()
+        }
+    }
+
     fun trialRows(city:City,station:String,base:ForecastModel,lead:Int,days:Int):List<Trial> {
         val args=arrayOf(city.key,station,base.name,lead.toString(),(epoch()-days*86400L).toString())
         return readableDatabase.rawQuery("""SELECT t,issued,shown,v FROM trials WHERE city=? AND station=? AND base=?

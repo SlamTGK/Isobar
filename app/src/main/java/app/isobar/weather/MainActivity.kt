@@ -73,7 +73,8 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
     var backup by rememberSaveable { mutableStateOf(false) }
     var rules by remember { mutableStateOf(Rules.decode(prefs.getString("rules",null))) }
     var layer by rememberSaveable(model.selectedModel) { mutableStateOf<ForecastModel?>(null) }
-    val source=layer?.takeUnless { model.demoMode || it==model.selectedModel || past || metric==Metric.MOON }
+    val independent=metric in listOf(Metric.MOON,Metric.LIGHT,Metric.CHANGE)
+    val source=layer?.takeUnless { model.demoMode || it==model.selectedModel || past || independent }
     var second by remember(source,model.city.key,model.updated) { mutableStateOf<Forecast?>(null) }
     var failed by remember(source,model.city.key,model.updated) { mutableStateOf(false) }
     LaunchedEffect(source,model.city.key,model.updated,model.loading) {
@@ -310,7 +311,7 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                                     if(past) Text("┄ Вчера · "+(overlay.getOrNull(index)?.let { units.reading(metric,it) } ?: "выберите час"),color=layerColor,fontSize=13.sp)
                                 }
                             }
-                            if(!settings && !model.demoMode && !past && !wide && metric!=Metric.MOON) Row(Modifier.fillMaxWidth().padding(horizontal=9.dp),
+                            if(!settings && !model.demoMode && !past && !wide && !independent) Row(Modifier.fillMaxWidth().padding(horizontal=9.dp),
                                 verticalAlignment=Alignment.CenterVertically) {
                                 val choices=remember(features,model.selectedModel) {
                                     model.availableModels(features).filter { it!=model.selectedModel }
@@ -335,6 +336,30 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                                 }
                             }
                             val plots=listOf(metric)+f.stacked.filter { it!=metric }
+                            val base=model.selectedModel
+                            val city=model.city
+                            val showBand=Feature.BAND in f && Metric.TEMP in plots && !model.demoMode && !past
+                            if(showBand && !settings) LaunchedEffect(city,model.updated,model.loading,features) {
+                                if(!model.loading) model.compare()
+                            }
+                            val band=if(showBand) remember(slots,model.reports,f,units,hourly,opt.mode,step,period) {
+                                slots.corridor(model.availableModels(f).mapNotNull { model.reports[it]?.takeIf { r -> r.fresh() }?.forecast },
+                                    data.now,hourly,opt.mode,step,period,units)
+                            } else emptyList()
+                            val sources=if(Feature.SOURCE_ROW in f && !model.demoMode && Metric.TEMP in plots)
+                                remember(slots,personal,base) { slots.map { it.thermalSource(base,personal) } } else emptyList()
+                            val revised=if(Metric.CHANGE in plots && !model.demoMode && slots.isNotEmpty()) key(city,base,slots,model.personalRevision) {
+                                val points by produceState<Map<Long,Double>>(emptyMap()) {
+                                    val from=slots.first().w.time.run { toLocalDate().atStartOfDay(zone).toEpochSecond() }
+                                    value=withContext(Dispatchers.IO) { Journal.get(model.getApplication()).revisions(city,base,from) }
+                                }
+                                remember(points) { slots.map { it.withVariation(points) } }
+                            } else slots
+                            val focus=index.takeIf { it>=0 } ?: 0
+                            if(Feature.SUN_ROW in f) slots.getOrNull(focus)?.w?.sun?.let {
+                                Text("☀ ${it.rise ?: "—"} – ${it.set ?: "—"} · "+(it.minutes?.let { n -> "${n/60} ч ${n%60} мин" } ?: "—"),
+                                    Modifier.padding(horizontal=9.dp),fontSize=13.sp)
+                            }
                             if(wide) Row(verticalAlignment=Alignment.CenterVertically) {
                                 Text("${current.w.format("dd.MM HH:mm")}  ·  ${units.reading(metric,current)}",
                                     Modifier.weight(1f),color=colors.primary)
@@ -349,10 +374,22 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                                 if(m==Metric.TEMP && Feature.FEELS in f)
                                     Text("┄ Ощущается  ${units.temp(current.w.feels).deg()}"+if(current.day) " / ${units.temp(current.feelsNight).deg()}" else "",
                                         Modifier.padding(start=9.dp),color=palette.gust,fontSize=13.sp)
-                                Plot(slots,index,opt,m,colors.onSurface,colors.onSurfaceVariant,palette.main,(expanded || wide) && !settings,
-                                    if(m==Metric.MOON && !past) emptyList() else overlay,layerColor,
+                                if(m==Metric.TEMP && band.isNotEmpty()) {
+                                    val b=band[focus]
+                                    Text("Модели · "+listOfNotNull(b.main?.label(),b.night?.let { "ночь ${it.label()}" })
+                                        .joinToString(" · ").ifEmpty { "нужно два прогноза" },Modifier.padding(horizontal=9.dp),fontSize=13.sp)
+                                }
+                                if(m==Metric.TEMP && sources.isNotEmpty()) Row(verticalAlignment=Alignment.CenterVertically) {
+                                    Text("Температура · ${sources[focus]}",Modifier.weight(1f).padding(start=9.dp),fontSize=13.sp)
+                                    val info=origin(base,personal,slots[focus],personalMode)
+                                    Explain("Источники прогноза",info.details.ifBlank { "Основная модель: ${base.label}" }+"\n"+info.context)
+                                }
+                                if(m==Metric.CHANGE && revised.isNotEmpty()) Text("${base.label} · наибольший разброс версий за один час: ${units.reading(m,revised[focus])}",
+                                    Modifier.padding(horizontal=9.dp),fontSize=13.sp)
+                                Plot(if(m==Metric.CHANGE) revised else slots,index,opt,m,colors.onSurface,colors.onSurfaceVariant,palette.main,(expanded || wide) && !settings,
+                                    if(m==Metric.CHANGE || (m==Metric.MOON || m==Metric.LIGHT) && !past) emptyList() else overlay,layerColor,
                                     if(!settings && !model.loading && !model.demoMode && scroll.value==0 && !wide)
-                                        ({ model.refresh() }) else null,f,small=i>0,
+                                        ({ model.refresh() }) else null,f,small=i>0,band=band,sources=sources,
                                     zoom=if(!settings && !past && Feature.ZOOM in f) ({ direction ->
                                         val periods=if(hourly) hourPeriods else dayPeriods
                                         periods.getOrNull(periods.indexOf(period)+direction)?.let { setPeriod(it) }

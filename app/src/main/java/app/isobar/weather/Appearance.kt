@@ -44,6 +44,10 @@ data class Units(
         Metric.SNOW -> slot.w.snowCm?.roundToInt() to null
         Metric.SOIL -> temp(slot.w.soil) to null
         Metric.MOON -> moonLight(slot.w.time).percent to null
+        Metric.CHANCE -> slot.w.chance to null
+        Metric.SNOWFALL -> slot.w.snowfall?.let { (it*10).roundToInt() } to null
+        Metric.LIGHT -> slot.w.sun?.minutes to null
+        Metric.CHANGE -> slot.variation?.let { (it*if(fahrenheit) 1.8 else 1.0).roundToInt() } to null
     }
 
     fun reading(metric:Metric,slot:Slot):String {
@@ -55,7 +59,10 @@ data class Units(
             Metric.PRESSURE -> pressureText(w)
             Metric.VISIBILITY -> visibility(w.visibilityM)
             Metric.UV -> w.uv.number()
+            Metric.LIGHT -> w.sun?.minutes?.let { "${it/60} ч ${it%60} мин" } ?: "—"
+            Metric.CHANGE -> lines(metric,slot).first?.let { "$it $degrees" } ?: "—"
             Metric.SNOW -> w.snowCm?.let { String.format(ru,"%.1f см",it) } ?: "—"
+            Metric.SNOWFALL -> w.snowfall?.let { "${it.fmt()} см" } ?: "—"
             Metric.DEW,Metric.SOIL -> lines(metric,slot).first.deg()
             else -> lines(metric,slot).first?.let { "$it%" } ?: "—"
         }

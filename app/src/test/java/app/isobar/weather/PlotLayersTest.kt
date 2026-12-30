@@ -1,0 +1,53 @@
+package app.isobar.weather
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class PlotLayersTest {
+    private val f=demo()
+
+    @Test fun snowSumRequiresCompleteIntervalButMixedTypeUsesPeakHour() {
+        val line=f.copy(hours=f.hours.map { it.copy(mm=1.0,snowfall=.4,liquid=.2) })
+        val slot=line.timeline(true,Mode.MIX,3,3).first()
+        assertTrue(slot.w.mixedWet)
+        assertEquals(1.2,slot.w.snowfall!!,.001)
+        assertEquals("1,2 см",Units().reading(Metric.SNOWFALL,slot))
+        assertNull(f.timeline(true,Mode.MIX,3,3).first().w.snowfall)
+    }
+
+    @Test fun corridorRequiresTwoSamplesForEachExtremum() {
+        val slots=f.timeline(false,Mode.SINGLE,1,5)
+        val warm=f.copy(hours=f.hours.map { it.copy(temp=it.temp?.plus(4)) })
+        val partial=warm.copy(hours=warm.hours.filter { it.time.hour in 6..17 })
+        val band=slots.corridor(listOf(f,partial),f.now,false,Mode.SINGLE,1,5,Units())
+        assertEquals(4,band.first().main!!.run { high-low })
+        assertNull(band.first().night)
+        assertTrue(slots.corridor(listOf(f),f.now,false,Mode.SINGLE,1,5,Units()).all { it.main==null })
+    }
+
+    @Test fun revisionsCompareOnlyDistinctIssuesForSameTarget() {
+        val t=f.now.time.toEpochSecond()
+        fun point(target:Long,issue:Long,v:Double)=Point("GFS",target,issued=issue,temp=v)
+        val history=listOf(point(t,t-3,2.0),point(t,t-1,-3.0),point(t,t+1,70.0),
+            point(t+3600,t,20.0),point(t+3600,t,10.0)).revisionRanges()
+        assertEquals(mapOf(t to 5.0),history)
+        val s=Slot(f.now).withVariation(history)
+        assertEquals(9,Units(fahrenheit=true).lines(Metric.CHANGE,s).first)
+    }
+
+    @Test fun sourcesTrackWeightedCurrentAndFallback() {
+        val base=ForecastModel.GFS
+        val advice=Advice(base,40,0.0,false,mapOf(base to .6,ForecastModel.ICON to .4))
+        val result=PersonalResult(f,mapOf(Field.TEMP to advice),emptyMap(),true,setOf(f.now.time.toEpochSecond()))
+        assertEquals("GFS 60% + ICON 40%",Slot(f.now).thermalSource(base,result))
+        assertEquals(ForecastModel.AUTO.label,Slot(f.now.copy()).thermalSource(base,result))
+    }
+
+    @Test fun newLayersAreOptInAndRoundTrip() {
+        val old=Features.decode("ZERO|TEMP,WIND|||")
+        assertEquals(setOf(Feature.ZERO),old.enabled)
+        val config=old.copy(enabled=setOf(Feature.BAND,Feature.MAE,Feature.THERMAL),
+            tabs=listOf(Metric.TEMP,Metric.CHANCE,Metric.LIGHT,Metric.CHANGE),stacked=listOf(Metric.LIGHT))
+        assertEquals(config,Features.decode(config.encode()))
+    }
+}
