@@ -51,8 +51,10 @@ data class Features(
 
 private fun <T> Set<T>.flip(value:T)=if(value in this) this-value else this+value
 
+internal enum class FeatureGroup { MAIN,MODELS,GRAPH,DATA,MAP }
+
 @Composable
-fun FeaturePanel(section:Int,f:Features,change:(Features)->Unit) {
+internal fun FeaturePanel(section:FeatureGroup,f:Features,change:(Features)->Unit) {
     val c=MaterialTheme.colorScheme
     fun switch(item:Feature)=change(f.copy(enabled=f.enabled.flip(item)))
     @Composable fun hint(s:String)=Text(s,color=c.onSurfaceVariant,fontSize=13.sp,lineHeight=17.sp)
@@ -60,7 +62,12 @@ fun FeaturePanel(section:Int,f:Features,change:(Features)->Unit) {
         items.forEach { item -> Toggle(item.title,item in f) { switch(item) } }
     }
     when(section) {
-        4 -> {
+        FeatureGroup.MAIN -> {
+            switches(listOf(Feature.COMPACT,Feature.BRIEF))
+            hint("Коснитесь сводки, чтобы увидеть подробности. «Умная сводка» добавляет отдельную карточку на ближайшие сутки.")
+            switches(listOf(Feature.SWIPE))
+        }
+        FeatureGroup.GRAPH -> {
             switches(Feature.entries.takeWhile { it!=Feature.LUNAR })
             hint("Выберите вкладки графиков. Закреплённые графики видны вместе с основным и используют один курсор. Линия Луны показывает долю освещённого диска.")
             Metric.entries.forEach { m ->
@@ -88,21 +95,23 @@ fun FeaturePanel(section:Int,f:Features,change:(Features)->Unit) {
                 }
             }
         }
-        5 -> {
-            switches(listOf(Feature.BRIEF,Feature.MODELS))
-            hint("ICON, GEM, ARPEGE и MET.no через Open-Meteo. Горизонт и доступные показатели зависят от модели.")
+        FeatureGroup.MODELS -> {
             switches(listOf(Feature.ACCURACY))
+            hint("После сохранения под графиком появится карточка. В ней можно выбрать режим и настроить сбор данных. История хранится на телефоне. Для сверки передаём район города в NOAA Aviation Weather.")
             if(Feature.ACCURACY in f) {
                 switches(listOf(Feature.QUICK,Feature.AGREEMENT))
                 hint("Согласие моделей загружает прогнозы включённых моделей при обновлении.")
             }
-            hint("Нажмите название модели → Точность прогнозов. При сравнении сохраняем прогнозы на телефоне. Для сверки передаём район города в NOAA Aviation Weather (METAR). Там же — наблюдения, архив и расписание.")
+            switches(listOf(Feature.MODELS))
+            hint("ICON, GEM, ARPEGE и MET.no через Open-Meteo. Горизонт и доступные показатели зависят от модели.")
+        }
+        FeatureGroup.DATA -> {
             hint("Под графиками · для выбранного времени")
             switches(Feature.entries.subList(Feature.LUNAR.ordinal,Feature.AIR.ordinal))
             hint("Дополнительные запросы: воздух и пыльца — Open-Meteo CAMS по координатам города, Kp — NOAA, землетрясения — USGS. Доступность зависит от региона.")
             switches(listOf(Feature.AIR,Feature.POLLEN,Feature.KP,Feature.QUAKES))
         }
-        6 -> {
+        FeatureGroup.MAP -> {
             Toggle(Feature.MAP.title,Feature.MAP in f) {switch(Feature.MAP)}
             hint("При открытии карты видимая область передаётся OpenStreetMap и Open-Meteo, для радара — RainViewer. Выберите доступные слои.")
             MapLayer.entries.forEach { l ->

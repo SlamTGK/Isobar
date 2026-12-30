@@ -168,6 +168,7 @@ internal fun PersonalPanel(model:ScreenModel,rows:List<Point>,selected:String?,z
     var mode by remember(model.personalRevision) { mutableIntStateOf(db.options.getInt("personal:$key",0)) }
     var adjust by remember { mutableStateOf(db.options.getBoolean("adjust:$key",false)) }
     Text("Прогноз на главном экране",style=MaterialTheme.typography.titleMedium)
+    if(mode==0) Text("Чтобы включить подбор, выберите один из трёх режимов ниже. Пока данных мало, останется основная модель.",fontSize=13.sp,lineHeight=18.sp)
     val hints=listOf("Основная модель: ${model.selectedModel.label}.","Весь прогноз у лидера по температуре.",
         "Свой источник для каждого показателя.","Объединяет температуры нескольких моделей · эксперимент")
     modeTitles.forEachIndexed { i,title ->
@@ -194,6 +195,9 @@ internal fun PersonalPanel(model:ScreenModel,rows:List<Point>,selected:String?,z
         }
     }
     if(model.selectedModel!=ForecastModel.AUTO) Text("Часы без температуры на графиках дополняет Open-Meteo, если данные доступны.",fontSize=13.sp)
+    var details by remember { mutableStateOf(false) }
+    TextButton({details=!details}) { Text("Источники и рекомендации "+if(details) "▴" else "▾") }
+    if(!details) return
     if(mode>0 || result?.filled?.isNotEmpty()==true) {
         Text("Источники на графиках",style=MaterialTheme.typography.titleMedium)
         var index by remember(mode) { mutableIntStateOf(0) }

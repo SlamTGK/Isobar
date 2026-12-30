@@ -60,6 +60,7 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
         it.name==prefs.getString("metric",null)
     } ?: Metric.TEMP) }
     var settings by remember { mutableStateOf(false) }
+    var page by remember { mutableStateOf(SettingsPage.HOME) }
     var draftMetric by remember { mutableStateOf(chosen) }
     val f=if(settings) nextFeatures else features
     val metric=(if(settings) draftMetric else chosen).takeIf { it in f.tabs } ?: Metric.TEMP
@@ -97,11 +98,14 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
     val palette=opt.style.colors(dark)
     val personal=personalForecast(model,Feature.ACCURACY in features && !model.demoMode)
     val data = if (model.demoMode) remember { demo() } else personal?.forecast ?: model.data
-    var quick by remember(model.city) { mutableStateOf(false) }
+    var accuracyTab by rememberSaveable(model.city.key) { mutableIntStateOf(-1) }
+    var invite by remember { mutableStateOf(!prefs.getBoolean("accuracyInviteHidden",false)) }
     var confirm by remember(model.city) { mutableStateOf(false) }
     val personalMode=remember(model.city,features,model.personalRevision) {
-        if(Feature.ACCURACY in features) Journal.get(model.getApplication()).options.getInt("personal:${model.city.key}",0) else 0
+        if(Feature.ACCURACY in features) Journal.get(model.getApplication()).options.getInt("personal:${model.city.key}",0).coerceIn(0,3) else 0
     }
+    val accuracyEnabled=Feature.ACCURACY in features && !model.demoMode
+    val snapshot=if(accuracyEnabled && data!=null) homeAccuracy(model,data.now.time.zone) else null
     val warningData=if(model.demoMode) data else model.data
     val warnings=remember(warningData,rules) { warningData?.warnings(rules).orEmpty() }
     var selection by rememberSaveable { mutableStateOf("") }
@@ -145,13 +149,17 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
             val scroll = rememberScrollState()
             val scope = rememberCoroutineScope()
             fun close() { settings=false; scope.launch { scroll.scrollTo(0) } }
-            fun configure() {
+            fun go(target:SettingsPage) {
+                page=target
+                scope.launch { scroll.scrollTo(0) }
+            }
+            fun configure(target:SettingsPage=SettingsPage.HOME) {
                 draft=options; draftDark=savedDark; draftDemo=model.demoMode; nextFeatures=features
                 draftMetric=chosen; previewSelection=selection
                 settings=true
-                scope.launch { scroll.scrollTo(0) }
+                go(target)
             }
-            BackHandler(settings) { close() }
+            BackHandler(settings) { if(page==SettingsPage.HOME) close() else go(SettingsPage.HOME) }
             val showTabs = !settings && data!=null && !wide
             fun setPeriod(value:Int) {
                 if(hourly) hours=value else days=value
@@ -174,8 +182,14 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                         }
                     }) { _,delta -> dx+=delta }
                 }
-                if(!wide || data==null) Row(header.then(metricSwipe).fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f).clickable(enabled=!model.loading && !settings) { search=true }.padding(start=if(narrow) 4.dp else 10.dp)) {
+                if(settings) Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                    if(page!=SettingsPage.HOME) IconButton({go(SettingsPage.HOME)}) {
+                        Icon(Icons.Default.KeyboardArrowLeft,"К разделам настроек",tint=colors.primary)
+                    }
+                    Text(page.title,Modifier.weight(1f).padding(start=8.dp),fontWeight=FontWeight.Bold,fontSize=20.sp,color=colors.onSurface)
+                    IconButton({close()}) { Icon(Icons.Default.Close,"Отменить изменения",tint=colors.primary) }
+                } else if(!wide) Row(header.then(metricSwipe).fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).clickable(enabled=!model.loading) { search=true }.padding(start=if(narrow) 4.dp else 10.dp)) {
                         Text(if(model.demoMode) "Демопрогноз ▾" else "${model.city.name} ▾",
                             fontSize=if(narrow) 18.sp else 22.sp,fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis,color=colors.onSurface)
                         val stamp = data?.let { Instant.ofEpochMilli(model.updated).atZone(it.now.time.zone)
@@ -188,23 +202,23 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                             else -> "Обновлено $stamp"
                         },fontSize=12.sp,lineHeight=16.sp,maxLines=1,color=colors.onSurfaceVariant)
                     }
-                    if (!model.demoMode && !past) TextButton({ compare=true },enabled=!model.loading && !settings,contentPadding=PaddingValues(horizontal=4.dp)) {
+                    if (!model.demoMode && !past) TextButton({ compare=true },enabled=!model.loading,contentPadding=PaddingValues(horizontal=4.dp)) {
                         Column(horizontalAlignment=Alignment.CenterHorizontally) {
                             Text(provider.shortMode,fontSize=if(narrow) 11.sp else 12.sp,lineHeight=15.sp,maxLines=1,
                                 color=if(personalMode==0) colors.onSurfaceVariant else colors.primary)
                             Text("${provider.name} ▾",fontWeight=FontWeight.SemiBold,fontSize=if(narrow) 12.sp else 14.sp,lineHeight=17.sp,maxLines=1)
                         }
                     }
-                    if(!settings) IconButton({ alerts=true },Modifier.size(40.dp)) {
+                    IconButton({ alerts=true },Modifier.size(40.dp)) {
                         BadgedBox(badge={ if(warnings.isNotEmpty()) Badge { Text("${warnings.size}") } }) {
                             Icon(Icons.Default.Notifications,"Предупреждения",tint=colors.onSurface)
                         }
                     }
-                    if(!settings && !model.demoMode) IconButton({ model.refresh() },Modifier.size(40.dp),enabled=!model.loading) {
+                    if(!model.demoMode) IconButton({ model.refresh() },Modifier.size(40.dp),enabled=!model.loading) {
                         Icon(Icons.Default.Refresh,"Обновить",tint=colors.onSurface)
                     }
-                    IconButton({ if(settings) close() else configure() },Modifier.size(40.dp)) {
-                        Icon(if(settings) Icons.Default.Close else Icons.Default.Settings,"Настройки",tint=colors.primary)
+                    IconButton({ configure() },Modifier.size(40.dp)) {
+                        Icon(Icons.Default.Settings,"Настройки",tint=colors.primary)
                     }
                 }
                 if(model.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -213,24 +227,21 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                     TextButton({ model.refresh(model.retryCity,mode=model.retryModel) }) { Text("Повторить") }
                 }
                 if(settings) {
-                    Surface(shape=rounded,color=colors.surface) {
-                        Column(Modifier.padding(horizontal=14.dp,vertical=6.dp)) {
+                    if(page==SettingsPage.HOME) {
+                        SettingsMenu(::go,{widgetSettings=true},{backup=true},{about=true},draftDemo) { draftDemo=it }
+                    } else {
+                        if(page==SettingsPage.STYLE) {
                             Choices(listOf("Светлая","Тёмная","Система","AMOLED"),
                                 if(draft.style.theme>0) draft.style.theme+1 else if(draftDark) 1 else 0) {
                                 if(it<2) draftDark=it==1
                                 draft=draft.copy(style=draft.style.copy(theme=maxOf(0,it-1)))
                             }
-                            Toggle("Деморежим",draftDemo) { draftDemo=it }
-                            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-                                TextButton({backup=true}) { Text("Резервная копия") }
-                                TextButton({about=true}) { Text("О приложении") }
-                            }
-                            Text("Данные © Open-Meteo · CC BY 4.0",fontSize=12.sp,color=colors.onSurfaceVariant)
                         }
+                        Controls(page,hourly,draft,dark,f,{nextFeatures=it}) { draft=it }
                     }
-                    Controls(hourly,draft,dark,f,{nextFeatures=it},{widgetSettings=true}) { draft=it }
                 }
-                if(current!=null && data!=null) {
+                val preview=page==SettingsPage.GRAPH || page==SettingsPage.STYLE || page==SettingsPage.UNITS
+                if(current!=null && data!=null && (!settings || preview)) {
                     if (!settings && !wide) {
                         val swipe = if(model.demoMode || model.loading || model.favorites.neighbor(model.city,true)==null)
                             Modifier else Modifier.pointerInput(model.city,model.favorites) {
@@ -245,7 +256,8 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                                 }) { _,dx -> distance+=dx }
                             }
                         Box(header.then(swipe)) {
-                            Summary(current,index,data,slots.size,expanded,units,palette.night,opt.style.icons,Feature.COMPACT in f,{ expanded=!expanded }) { i ->
+                            Summary(current,index,data,slots.size,expanded,units,palette.night,opt.style.icons,Feature.COMPACT in f,
+                                snapshot?.site.takeUnless { past },{ expanded=!expanded }) { i ->
                                 selection=slots.getOrNull(i)?.id().orEmpty()
                             }
                         }
@@ -254,8 +266,8 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                             if(Feature.QUICK in f && current.w===data.now) {
                                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                                     Text("Погода совпадает?",Modifier.weight(1f),fontSize=14.sp)
-                                    TextButton({confirm=true;quick=true}) { Text("✓ Да") }
-                                    TextButton({confirm=false;quick=true}) { Text("Уточнить") }
+                                    TextButton({confirm=true;accuracyTab=1}) { Text("✓ Да") }
+                                    TextButton({confirm=false;accuracyTab=1}) { Text("Уточнить") }
                                 }
                             }
                         }
@@ -269,7 +281,7 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                                     prefs.edit().putString("metric",it.name).apply()
                                 }
                             }
-                            if(metric!=Metric.TEMP || !hourly) Row(Modifier.fillMaxWidth().clickable { if(!settings) configure() }
+                            if(metric!=Metric.TEMP || !hourly) Row(Modifier.fillMaxWidth().clickable { if(!settings) configure(SettingsPage.GRAPH) }
                                 .padding(horizontal=9.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
                                  val heading=when(metric) {
                                     Metric.TEMP -> opt.mode.label
@@ -351,6 +363,19 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                         }
                     }
                 }
+                if(!settings && !wide && !model.demoMode && !past && data!=null) {
+                    if(accuracyEnabled) key(accuracyTab) {
+                        AccuracyCard(model,units,personalMode,personal,snapshot) { accuracyTab=it }
+                    }
+                    else if(invite) AccuracyInvite({
+                        features=features.copy(enabled=features.enabled+Feature.ACCURACY)
+                        prefs.edit().putString("features",features.encode()).apply()
+                        accuracyTab=2
+                    },{
+                        invite=false
+                        prefs.edit().putBoolean("accuracyInviteHidden",true).apply()
+                    })
+                }
                 if(mapAvailable && !settings && !wide && Feature.MAP in f && f.layers.isNotEmpty() && !model.demoMode)
                     TextButton({ showMap=true }) { Text("Карта погоды") }
                 if(!settings && data!=null && current!=null && !wide) ExtraData(f,model.city,data,current,units,model.demoMode)
@@ -362,6 +387,7 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                 TextButton({close()}) {Text("Отмена")}
                 Button({
                     options=draft
+                    if(Feature.ACCURACY in features && Feature.ACCURACY !in nextFeatures) invite=false
                     features=nextFeatures
                     if(Feature.MODELS !in features && (layer?.ordinal ?: 0)>=3) layer=null
                     chosen=metric
@@ -375,6 +401,7 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                     }
                     prefs.edit().putInt(key,draft.flags).putInt("mode",draft.mode.ordinal)
                         .putBoolean("dark",savedDark)
+                        .putBoolean("accuracyInviteHidden",!invite)
                         .putString("features",features.encode()).putString("metric",chosen.name)
                         .putString("appearance",draft.style.encode())
                         .putString("order:$key",draft.order.joinToString(""))
@@ -386,11 +413,12 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                     close()
                 }) {Text("Сохранить")}
             }
-            if(quick && data!=null) {
-                LaunchedEffect(model.city) { model.compare() }
-                AccuracyPanel(model,units,personal,if(confirm) data.now else null) { quick=false }
+            if(compare || accuracyTab>=0) {
+                LaunchedEffect(model.city,model.loading) { if(!model.loading) model.compare() }
+                if(accuracyEnabled) AccuracyPanel(model,units,personal,accuracyTab,
+                    if(confirm && accuracyTab==1) data?.now else null) { accuracyTab=-1;confirm=false }
             }
-            if(compare) CompareDialog(model,current?.takeUnless { it.w===data?.now },hourly,opt.mode,step,period,units,personal,provider,{compare=false}) {
+            if(compare) CompareDialog(model,current?.takeUnless { it.w===data?.now },hourly,opt.mode,step,period,units,provider,{compare=false}) {
                 compare=false
                 if(it!=model.selectedModel || model.data==null) model.refresh(mode=it)
             }
@@ -478,8 +506,8 @@ private fun MetricTabs(tabs:List<Metric>,metric: Metric, degrees: String, choose
 }
 
 @Composable
-fun Summary(slot: Slot, index: Int, data: Forecast, count: Int, expanded: Boolean,units: Units,nightColor: Color,
-            icons:Int,compact:Boolean,toggle: ()->Unit, select: (Int)->Unit) {
+internal fun Summary(slot: Slot, index: Int, data: Forecast, count: Int, expanded: Boolean,units: Units,nightColor: Color,
+            icons:Int,compact:Boolean,site:Point?,toggle: ()->Unit, select: (Int)->Unit) {
     val w=slot.w
     val now=index<0 || w==data.now
     val title = when {
@@ -530,7 +558,18 @@ fun Summary(slot: Slot, index: Int, data: Forecast, count: Int, expanded: Boolea
         val chance = w.chance?.let { if(slot.span>1) " · макс. за час $it%" else " · $it%" }.orEmpty()
         Text("${w.direction.arrow()} ${units.windText(w.speed)}    Влажн. ${w.humidity.number()}%    $rain$chance",
             Modifier.padding(vertical=7.dp),fontSize=14.sp,color=colors.onSurface)
-        if (expanded) WeatherDetails(w,slot.day,units)
+        if (expanded) {
+            if(now) {
+                Text("Сейчас — расчёт для выбранной точки",color=colors.onSurfaceVariant,fontSize=13.sp)
+                if(site!=null && epoch()-site.t in 0..10800) {
+                    val distance=site.km?.let { if(units.miles) "${(it/1.609344).fmt()} ми" else "${it.fmt()} км" }
+                    Text(listOfNotNull(site.siteName(),distance).joinToString(" · "),color=colors.primary,fontSize=13.sp)
+                    Text(listOfNotNull("Замер ${site.t.local(w.time.zone)}",site.temp?.let { units.temp(it).deg() },
+                        site.wind?.let { units.windText(it) }).joinToString(" · "),color=colors.onSurface,fontSize=14.sp)
+                }
+            }
+            WeatherDetails(w,slot.day,units)
+        }
     }
 }
 
@@ -561,28 +600,73 @@ private fun WeatherDetails(w: Weather, day: Boolean,units: Units) {
     }
 }
 
+private enum class SettingsPage(val title:String) {
+    HOME("Настройки"),MAIN("Главный экран"),MODELS("Модели и точность"),
+    GRAPH("Графики"),STYLE("Стиль"),UNITS("Единицы"),DATA("Данные")
+}
+
 @Composable
-fun Controls(hourly: Boolean, opt: Options, dark: Boolean, features:Features,update:(Features)->Unit,
-             openWidgets:()->Unit,change: (Options)->Unit) {
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+private fun SettingsMenu(go:(SettingsPage)->Unit,widgets:()->Unit,backup:()->Unit,about:()->Unit,
+                         demo:Boolean,setDemo:(Boolean)->Unit) {
+    @Composable fun item(title:String,detail:String="",action:()->Unit) {
+        Row(Modifier.fillMaxWidth().clickable(onClick=action).padding(horizontal=14.dp,vertical=8.dp)
+            .heightIn(min=34.dp),verticalAlignment=Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(title,fontSize=16.sp,lineHeight=21.sp)
+                if(detail.isNotEmpty()) Text(detail,fontSize=13.sp,lineHeight=17.sp,color=colors.onSurfaceVariant)
+            }
+            Icon(Icons.Default.KeyboardArrowRight,null,tint=colors.primary)
+        }
+    }
+    @Composable fun page(p:SettingsPage,detail:String) = item(p.title,detail) { go(p) }
+    Surface(shape=rounded) {
+        Column {
+            page(SettingsPage.MAIN,"Сводка и жесты")
+            page(SettingsPage.MODELS,"Прогнозы и наблюдения")
+            page(SettingsPage.GRAPH,"Режим, строки и показатели")
+            page(SettingsPage.DATA,"Солнце, Луна, воздух и другие показатели")
+        }
+    }
+    Surface(shape=rounded) {
+        Column {
+            page(SettingsPage.STYLE,"Тема, цвета, значки и профили")
+            page(SettingsPage.UNITS,"Температура, ветер, давление и осадки")
+            item("Виджеты",action=widgets)
+        }
+    }
+    Surface(shape=rounded) {
+        Column {
+            item("Резервная копия",action=backup)
+            item("О приложении","Справка, обновления и контакты",about)
+            Box(Modifier.padding(horizontal=14.dp)) { Toggle("Деморежим",demo,setDemo) }
+        }
+    }
+    Text("Данные © Open-Meteo · CC BY 4.0",Modifier.padding(start=10.dp),fontSize=12.sp,color=colors.onSurfaceVariant)
+}
+
+@Composable
+private fun Controls(page:SettingsPage,hourly:Boolean,opt:Options,dark:Boolean,features:Features,
+                     update:(Features)->Unit,change:(Options)->Unit) {
     Column(Modifier.fillMaxWidth().clip(rounded).background(colors.surface).padding(10.dp)) {
-        Choices(listOf("Стиль","Строки","Единицы","Режим"),tab) { tab=it }
-        val sections=if(mapAvailable) listOf("Графики","Данные","Карта") else listOf("Графики","Данные")
-        Choices(sections+"Виджеты",tab-4) { if(it==sections.size) openWidgets() else tab=it+4 }
-        when(tab) {
-            0 -> {
+        when(page) {
+            SettingsPage.STYLE -> {
                 StylePanel(opt.style,dark) { change(opt.copy(style=it)) }
-                listOf(Feature.COMPACT,Feature.SWIPE).forEach { flag ->
-                    Toggle(flag.title,flag in features) {
-                        update(features.copy(enabled=if(it) features.enabled+flag else features.enabled-flag))
-                    }
-                }
                 StyleProfiles(opt.style) { change(opt.copy(style=it)) }
             }
-            1 -> RowPanel(opt,change)
-            2 -> UnitPanel(opt.style.units) { change(opt.copy(style=opt.style.copy(units=it))) }
-            3 -> GraphPanel(hourly,opt,change)
-            else -> if(tab-4 in sections.indices) FeaturePanel(tab,features,update)
+            SettingsPage.GRAPH -> {
+                var tab by remember { mutableIntStateOf(0) }
+                Choices(listOf("Режим","Строки","Показатели"),tab) { tab=it }
+                when(tab) {
+                    0 -> GraphPanel(hourly,opt,change)
+                    1 -> RowPanel(opt,change)
+                    else -> FeaturePanel(FeatureGroup.GRAPH,features,update)
+                }
+            }
+            SettingsPage.UNITS -> UnitPanel(opt.style.units) { change(opt.copy(style=opt.style.copy(units=it))) }
+            SettingsPage.MAIN -> FeaturePanel(FeatureGroup.MAIN,features,update)
+            SettingsPage.MODELS -> FeaturePanel(FeatureGroup.MODELS,features,update)
+            SettingsPage.DATA -> FeaturePanel(FeatureGroup.DATA,features,update)
+            SettingsPage.HOME -> Unit
         }
     }
 }

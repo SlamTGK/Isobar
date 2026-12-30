@@ -7,13 +7,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import java.time.Instant
-import java.time.format.DateTimeFormatter
+import androidx.compose.ui.Alignment
 
 internal fun Forecast.match(target: Slot?, hourly: Boolean, mode: Mode, step: Int, period: Int): Slot? {
     if (target==null) return Slot(now)
@@ -21,7 +22,7 @@ internal fun Forecast.match(target: Slot?, hourly: Boolean, mode: Mode, step: In
 }
 
 @Composable
-internal fun CompareDialog(model: ScreenModel,current: Slot?,hourly: Boolean,mode: Mode,step: Int,period: Int,units: Units,result:PersonalResult?,
+internal fun CompareDialog(model: ScreenModel,current: Slot?,hourly: Boolean,mode: Mode,step: Int,period: Int,units: Units,
                   provider:Origin,close: ()->Unit, choose: (ForecastModel)->Unit) {
     val colors=MaterialTheme.colorScheme
     val target=current
@@ -31,34 +32,27 @@ internal fun CompareDialog(model: ScreenModel,current: Slot?,hourly: Boolean,mod
         target.day -> target.w.format("d MMMM · день / ночь")
         else -> target.w.format("d MMM · HH:mm") + " · ${target.span} ч"
     }
-    LaunchedEffect(model.city.key) { model.compare() }
     AlertDialog(onDismissRequest=close,containerColor=colors.surface,
-        title={ Text("Сравнить прогнозы",fontSize=21.sp) },
+        title={
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                Text("Сравнить прогнозы",Modifier.weight(1f),fontSize=20.sp)
+                IconButton({model.compare(force=true)},enabled=!model.loading && !model.comparing) {
+                    Icon(Icons.Default.Refresh,"Обновить все модели",tint=colors.primary)
+                }
+            }
+        },
         text={
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 Text("${model.city.name} · $title",color=colors.primary)
-                Column {
-                    Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
-                        Text("Режим: ${provider.fullMode}",Modifier.weight(1f),fontWeight=FontWeight.SemiBold)
-                        Explain(provider.fullMode,modeHelp.getOrElse(provider.mode) { modeHelp.first() })
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(provider.fullMode,fontWeight=FontWeight.SemiBold)
+                        Text("Источник: ${provider.name}",color=colors.primary)
                     }
-                    Text("Используется: ${provider.name}",color=colors.primary)
-                    Text("Основная модель: ${model.selectedModel.label}")
-                }
-                if(model.comparing && provider.mode!=0) Text("Проверяем доступные модели…",fontSize=13.sp)
-                else if(provider.details.isNotEmpty()) {
-                    val lines=provider.details.lines()
-                    if(lines.size<=2) Text(provider.details,fontSize=13.sp,lineHeight=18.sp,color=colors.onSurfaceVariant)
-                    else {
-                        Text(lines.first(),fontSize=13.sp,color=colors.onSurfaceVariant)
-                        AccuracyHelp("Почему выбран этот прогноз?",provider.details)
-                    }
+                    Explain(provider.fullMode,listOf(modeHelp.getOrElse(provider.mode) { modeHelp.first() },
+                        provider.details,provider.context).filter { it.isNotBlank() }.joinToString("\n\n"))
                 }
                 if(model.comparing) LinearProgressIndicator(Modifier.fillMaxWidth())
-                else if(provider.context.isNotEmpty()) AccuracyHelp("Какие данные вошли в расчёт?",provider.context)
-                TextButton({model.compare(force=true)},enabled=!model.loading && !model.comparing) { Text("Обновить все модели") }
-                if(Feature.ACCURACY in Features.decode(model.prefs.getString("features",null))) AccuracyPanel(model,units,result)
-                Text("Нажмите на модель для подробностей",fontSize=12.sp,lineHeight=16.sp,color=colors.onSurfaceVariant)
                 model.availableModels().forEach { option ->
                     val active=option==model.selectedModel
                     val used=option in provider.sources
@@ -76,24 +70,21 @@ internal fun CompareDialog(model: ScreenModel,current: Slot?,hourly: Boolean,mod
                             if(slot!=null) Text(units.temp(slot.w.temp).deg() + if(slot.day) " / ${units.temp(slot.night).deg()}" else "",
                                 fontWeight=FontWeight.Bold,color=colors.onSurface)
                         }
-                        if(active || used) Text(listOfNotNull(if(active) "Основная" else null,
-                            if(used) (if(target==null) "Используется сейчас" else "В прогнозе") else null).joinToString(" · "),
-                            color=colors.primary,fontSize=12.sp,lineHeight=16.sp)
+                        val tags=listOfNotNull(if(active) "Основная" else null,
+                            if(used && (!active || provider.sources.size>1)) "В прогнозе" else null,
+                            report?.let { (if(it.fresh()) "Обновлено " else "Устарело · ")+(it.stamp/1000).local(it.forecast.now.time.zone) })
+                        if(tags.isNotEmpty()) Text(tags.joinToString(" · "),color=if(used) colors.primary else colors.onSurfaceVariant,
+                            fontSize=12.sp,lineHeight=16.sp)
                         if(slot==null) Text(if(model.comparing && report==null) "Загрузка…" else "Нет данных для периода")
-                        else {
-                            val w=slot.w
-                            Text("💨 ${units.windText(w.speed)}   💧 ${w.humidity.number()}%   🌧 ${units.rainText(w.mm)}",fontSize=13.sp,lineHeight=18.sp)
-                        }
-                        val last=report?.forecast?.hours?.lastOrNull { it.temp!=null }
-                        last?.let { Text("Прогноз до ${it.format("d MMMM")}",fontSize=12.sp,lineHeight=16.sp,color=colors.onSurfaceVariant) }
                         if(open) {
                             Spacer(Modifier.height(8.dp))
                             Text(option.agency,fontWeight=FontWeight.SemiBold)
-                            Text("💨 Ветер · 💧 Влажность · 🌧 Осадки",fontSize=12.sp,lineHeight=17.sp)
+                            slot?.w?.let { w ->
+                                Text("Ветер ${units.windText(w.speed)} · влажность ${w.humidity.number()}% · осадки ${units.rainText(w.mm)}",fontSize=13.sp)
+                            }
                             if(report!=null) {
-                                val stamp=Instant.ofEpochMilli(report.stamp).atZone(report.forecast.now.time.zone)
+                                val last=report.forecast.hours.lastOrNull { it.temp!=null }
                                 if(target==null) Text("Данные на ${report.forecast.now.format("dd.MM HH:mm")}",fontSize=13.sp)
-                                Text("Загружено ${stamp.format(DateTimeFormatter.ofPattern("dd.MM HH:mm"))}",fontSize=13.sp)
                                 if(!report.fresh()) Text("Устарело · исключено из подбора")
                                 last?.let { Text("Температура до ${it.format("dd.MM HH:mm")}",fontSize=13.sp) }
                             }

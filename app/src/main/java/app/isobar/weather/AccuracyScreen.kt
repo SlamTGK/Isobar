@@ -87,7 +87,7 @@ internal fun AccuracyHelp(title:String,body:String) {
 }
 
 @Composable
-internal fun AccuracyPanel(model:ScreenModel,units:Units,result:PersonalResult?,seed:Weather?=null,exitQuick:(()->Unit)?=null) {
+internal fun AccuracyPanel(model:ScreenModel,units:Units,result:PersonalResult?,initialTab:Int,seed:Weather?,exit:()->Unit) {
     val city=model.city
     val db=Journal.get(model.getApplication())
     val zone=model.data?.now?.time?.zone ?: ZoneId.systemDefault()
@@ -95,11 +95,10 @@ internal fun AccuracyPanel(model:ScreenModel,units:Units,result:PersonalResult?,
     var rows by remember(city) { mutableStateOf(emptyList<Point>()) }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
-    var open by rememberSaveable { mutableStateOf(exitQuick!=null) }
-    var tab by rememberSaveable { mutableIntStateOf(if(exitQuick!=null) 1 else 0) }
-    var previous by rememberSaveable { mutableIntStateOf(0) }
+    var tab by rememberSaveable { mutableIntStateOf(initialTab) }
+    var previous by rememberSaveable { mutableIntStateOf(if(initialTab==4) -1 else 0) }
     var revision by remember { mutableIntStateOf(0) }
-    var lead by remember { mutableIntStateOf(6) }
+    var lead by remember { mutableIntStateOf(0) }
     val pref="station:${city.key}"
     var station by remember(city) { mutableStateOf(db.options.getString(pref,"").orEmpty()) }
     var filter by remember(city) { mutableStateOf(station) }
@@ -107,10 +106,10 @@ internal fun AccuracyPanel(model:ScreenModel,units:Units,result:PersonalResult?,
     val sites=remember(rows) { stations(rows,epoch()) }
     val site=if(source in listOf("","#","+")) sites.firstOrNull() else sites.find { it.id==source }
     val selected=when { source.isEmpty() -> site?.id;source=="+" && tab==3 -> site?.let { "+${it.id}" };source=="+" && tab==0 -> site?.id;else -> source }
-    val days=remember(city) { mutableIntStateOf(30) }
+    val days=remember(city) { mutableIntStateOf(db.days(city)) }
     val field=remember(city,lead<0,lead==0,selected) { mutableStateOf<Field?>(Field.TEMP) }
     val scope=rememberCoroutineScope()
-    fun close() { if(tab==4) tab=previous else { open=false;exitQuick?.invoke() } }
+    fun close() { if(tab==4 && previous>=0) tab=previous else exit() }
     fun settings() { previous=tab;tab=4 }
     fun update() { revision++;model.personalRevision++ }
     fun archive() {
@@ -127,8 +126,8 @@ internal fun AccuracyPanel(model:ScreenModel,units:Units,result:PersonalResult?,
             finally { busy=false;update() }
         }
     }
-    LaunchedEffect(city,model.comparing,model.reports) {
-        if(model.comparing) return@LaunchedEffect
+    LaunchedEffect(city,model.comparing,model.reports,model.loading) {
+        if(model.loading || model.comparing) return@LaunchedEffect
         val reports=model.reports.filterKeys { it in models }
         status="Обновляем наблюдения…"
         try {
@@ -151,15 +150,11 @@ internal fun AccuracyPanel(model:ScreenModel,units:Units,result:PersonalResult?,
     }
     val period=if(tab==2) db.days(city) else days.intValue
     val requested=if(tab==0) lead else 0
-    LaunchedEffect(city,revision,db.revision.intValue,period,requested,open) {
-        if(open) rows=withContext(Dispatchers.IO) { runCatching { db.read(city,period,requested) }.getOrDefault(emptyList()) }
+    // Comparing models still records observations even without the full accuracy dialog.
+    if(initialTab<0) return
+    LaunchedEffect(city,revision,db.revision.intValue,period,requested) {
+        rows=withContext(Dispatchers.IO) { runCatching { db.read(city,period,requested) }.getOrDefault(emptyList()) }
     }
-    if(exitQuick==null) {
-        Button({tab=2;open=true},Modifier.fillMaxWidth()) { Text("Настроить подбор") }
-        OutlinedButton({tab=0;open=true},Modifier.fillMaxWidth()) { Text("Точность прогнозов") }
-        HorizontalDivider()
-    }
-    if(!open) return
     val colors=MaterialTheme.colorScheme
     Dialog({close()},properties=DialogProperties(usePlatformDefaultWidth=false)) {
         Surface(Modifier.fillMaxSize()) {
@@ -167,7 +162,10 @@ internal fun AccuracyPanel(model:ScreenModel,units:Units,result:PersonalResult?,
                 Row(Modifier.fillMaxWidth()) {
                     Text(if(tab==4) "Сбор данных" else "Точность прогнозов",Modifier.weight(1f).padding(top=10.dp),fontSize=19.sp)
                     if(tab!=4) IconButton({ settings() }) {Icon(Icons.Default.Settings,"Настройки точности")}
-                    IconButton({close()}) { Icon(Icons.Default.Close,if(tab==4) "Назад" else "Закрыть") }
+                    IconButton({close()}) {
+                        if(tab==4 && previous>=0) Icon(Icons.Default.KeyboardArrowLeft,"Назад")
+                        else Icon(Icons.Default.Close,"Закрыть")
+                    }
                 }
                 Text(city.name,color=colors.primary)
                 if(tab!=4) Row(Modifier.fillMaxWidth()) {

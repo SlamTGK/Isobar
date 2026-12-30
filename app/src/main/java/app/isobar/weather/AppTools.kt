@@ -75,16 +75,36 @@ fun AboutDialog(close:()->Unit) {
                 }
             },Modifier.fillMaxWidth(),enabled=!busy) { Text(if(busy) "Проверяем…" else "Проверить обновления") }
             if(result.isNotBlank()) Text(result,fontSize=14.sp,color=c.primary)
-            TextButton({open("$REPO/releases/latest")}) { Text("Последний релиз на GitHub ↗") }
-            HorizontalDivider()
-            listOf("Справка · Изобара" to "$REPO/blob/main/docs/help/README.md",
-                "GitHub · SlamTGK/Isobar" to REPO,"Telegram · @slamtgk" to "https://t.me/slamtgk",
-                "Обсуждение на 4PDA" to "https://4pda.to/forum/index.php?showtopic=1132625",
-                "Конфиденциальность" to "$REPO/blob/main/PRIVACY.md",
-                "Данные © Open-Meteo · CC BY 4.0" to "https://open-meteo.com/",
-                "Наблюдения · NOAA METAR" to "https://aviationweather.gov/",
-                "Луна · commons-suncalc" to "https://github.com/shred/commons-suncalc").forEach { (name,url) ->
-                TextButton({open(url)}) { Text("$name ↗") }
+            Spacer(Modifier.height(12.dp))
+            val help="$REPO/blob/main/docs/help"
+            listOf("Справка" to "$help/README.md","Графики" to "$help/guide.md",
+                "GitHub" to REPO,"Релизы" to "$REPO/releases/latest",
+                "Telegram" to "https://t.me/slamtgk","4PDA" to "https://4pda.to/forum/index.php?showtopic=1132625")
+                .chunked(2).forEachIndexed { i,links ->
+                Row(Modifier.fillMaxWidth().padding(bottom=6.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                    links.forEach { (name,url) ->
+                        Surface(Modifier.weight(1f).clickable { open(url) },shape=MaterialTheme.shapes.medium,
+                            color=if(i==0) c.primary.copy(alpha=.14f) else c.onSurface.copy(alpha=.06f)) {
+                            Row(Modifier.heightIn(min=48.dp).padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(name,color=if(i==0) c.primary else c.onSurface,fontSize=14.sp)
+                                    if(name=="Telegram") Text("@slamtgk",fontSize=12.sp,lineHeight=14.sp,color=c.onSurfaceVariant)
+                                }
+                                Text("↗",color=c.primary)
+                            }
+                        }
+                    }
+                }
+            }
+            TextButton({open("$REPO/blob/main/PRIVACY.md")}) { Text("Конфиденциальность ↗") }
+            var sources by remember { mutableStateOf(false) }
+            TextButton({sources=!sources}) { Text("Источники данных "+if(sources) "▴" else "▾") }
+            if(sources) {
+                listOf("© Open-Meteo · CC BY 4.0" to "https://open-meteo.com/",
+                    "Наблюдения · NOAA METAR" to "https://aviationweather.gov/",
+                    "Луна · commons-suncalc" to "https://github.com/shred/commons-suncalc").forEach { (name,url) ->
+                    TextButton({open(url)}) { Text("$name ↗") }
+                }
             }
         }
     },confirmButton={ TextButton(close) { Text("Закрыть") } })
