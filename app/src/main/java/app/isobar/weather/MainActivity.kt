@@ -311,30 +311,6 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                                     if(past) Text("┄ Вчера · "+(overlay.getOrNull(index)?.let { units.reading(metric,it) } ?: "выберите час"),color=layerColor,fontSize=13.sp)
                                 }
                             }
-                            if(!settings && !model.demoMode && !past && !wide && !independent) Row(Modifier.fillMaxWidth().padding(horizontal=9.dp),
-                                verticalAlignment=Alignment.CenterVertically) {
-                                val choices=remember(features,model.selectedModel) {
-                                    model.availableModels(features).filter { it!=model.selectedModel }
-                                }
-                                Text(if(source==null) (if(narrow) "Наложить" else "Наложить прогноз") else when {
-                                    failed -> "Нет связи"
-                                    second==null -> "Загрузка…"
-                                    overlay.none { it!=null && when(metric) {
-                                        Metric.RAIN -> it.w.mm!=null
-                                        else -> units.lines(metric,it).let { v -> v.first!=null || v.second!=null }
-                                    } } -> "Нет данных"
-                                    else -> "┄┄ ${source.label}"
-                                },Modifier.weight(1f),fontSize=13.sp,
-                                    color=if(source==null) colors.onSurfaceVariant else layerColor)
-                                Row(Modifier.widthIn(max=186.dp).horizontalScroll(rememberScrollState())) {
-                                choices.forEach { item ->
-                                    TextButton({ layer=if(source==item) null else item },Modifier.height(40.dp)) {
-                                        Text(item.label+if(source==item) " ×" else "",
-                                            color=if(source==item) layerColor else colors.primary)
-                                    }
-                                }
-                                }
-                            }
                             val plots=listOf(metric)+f.stacked.filter { it!=metric }
                             val base=model.selectedModel
                             val city=model.city
@@ -356,50 +332,32 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                                 remember(points) { slots.map { it.withVariation(points) } }
                             } else slots
                             val focus=index.takeIf { it>=0 } ?: 0
-                            val sun=slots.getOrNull(focus)?.w?.sun?.takeIf { Feature.SUN_ROW in f }
-                            if(sun!=null || sources.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal=9.dp),
-                                verticalAlignment=Alignment.CenterVertically) {
-                                if(sun!=null) {
-                                    val clock=DateTimeFormatter.ofPattern("HH:mm")
-                                    Text("☀ ${sun.rise?.format(clock) ?: "—"}–${sun.set?.format(clock) ?: "—"} · "+
-                                        (sun.minutes?.let { n -> "${n/60} ч ${n%60} мин" } ?: "—"),
-                                        Modifier.weight(1f),fontSize=13.sp)
-                                }
-                                if(sources.isNotEmpty()) {
-                                    val mix=sources[focus]
-                                    var open by remember { mutableStateOf(false) }
-                                    TextButton({open=true},contentPadding=PaddingValues(horizontal=4.dp)) {
-                                        Text((if(sun==null) "Температура · " else "")+mix.models.sourceTitle()+" ▾",fontSize=13.sp)
+                            val sun=slots.getOrNull(focus)?.w?.sun?.takeIf { hourly && Feature.SUN_ROW in f }
+                            if(sun!=null) {
+                                val clock=DateTimeFormatter.ofPattern("HH:mm")
+                                Text("☀ ${sun.rise?.format(clock) ?: "—"}–${sun.set?.format(clock) ?: "—"} · "+
+                                    (sun.minutes?.let { n -> "${n/60} ч ${n%60} мин" } ?: "—"),
+                                    Modifier.padding(horizontal=9.dp,vertical=4.dp),fontSize=13.sp)
+                            }
+                            @Composable fun ChartActions() {
+                                val canOverlay=!settings && !model.demoMode && !past && !wide && !independent
+                                if(!canOverlay && sources.isEmpty()) return
+                                Row(Modifier.fillMaxWidth().padding(horizontal=5.dp),
+                                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween) {
+                                    if(canOverlay) {
+                                        val caption=when {
+                                            source==null -> "Наложить прогноз"
+                                            failed -> "Нет связи"
+                                            second==null -> "Загрузка…"
+                                            overlay.none { it!=null && when(metric) {
+                                                Metric.RAIN -> it.w.mm!=null
+                                                else -> units.lines(metric,it).let { v -> v.first!=null || v.second!=null }
+                                            } } -> "Нет данных"
+                                            else -> "┄┄ ${source.label}"
+                                        }
+                                        OverlayButton(caption,source,layerColor,model.availableModels(features).filter { it!=base }) { layer=it }
                                     }
-                                    if(open) {
-                                        val slot=slots[focus]
-                                        val info=origin(base,personal,slot,personalMode)
-                                        AlertDialog({open=false},title={Text("Источники температуры",fontSize=19.sp)},
-                                            text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                                                Text(slot.w.format(if(slot.day) "d MMMM" else "d MMMM · HH:mm")+" · "+info.fullMode)
-                                                Row {
-                                                    Text("Модель",Modifier.weight(1.6f),color=colors.primary)
-                                                    Text(if(slot.day) "День" else "Вес",Modifier.weight(1f),color=colors.primary)
-                                                    if(slot.day) Text("Ночь",Modifier.weight(1f),color=colors.primary)
-                                                }
-                                                HorizontalDivider()
-                                                mix.models.forEach { m ->
-                                                    Row {
-                                                        Text(m.label,Modifier.weight(1.6f))
-                                                        Text(mix.percent(m),Modifier.weight(1f))
-                                                        if(slot.day) Text(mix.percent(m,true),Modifier.weight(1f))
-                                                    }
-                                                }
-                                                if(mix.models.isEmpty()) Text("Нет данных")
-                                                else Text("Вес в расчёте температуры, округлён до целого процента.",fontSize=12.sp)
-                                                var more by remember { mutableStateOf(false) }
-                                                if(info.details.isNotBlank() || info.context.isNotBlank()) {
-                                                    TextButton({more=!more}) { Text(if(more) "Свернуть" else "Подробнее о подборе") }
-                                                    if(more) Text((info.details+"\n"+info.context).trim())
-                                                }
-                                            }},
-                                            confirmButton={TextButton({open=false}) { Text("Закрыть") }})
-                                    }
+                                    if(sources.isNotEmpty()) SourceButton(sources[focus],slots[focus],base,personal,personalMode,units)
                                 }
                             }
                             if(wide) Row(verticalAlignment=Alignment.CenterVertically) {
@@ -426,7 +384,7 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                                 Plot(if(m==Metric.CHANGE) revised else slots,index,opt,m,colors.onSurface,colors.onSurfaceVariant,palette.main,(expanded || wide) && !settings,
                                     if(m==Metric.CHANGE || (m==Metric.MOON || m==Metric.LIGHT) && !past) emptyList() else overlay,layerColor,
                                     if(!settings && !model.loading && !model.demoMode && scroll.value==0 && !wide)
-                                        ({ model.refresh() }) else null,f,small=i>0,band=band,sources=sources,
+                                        ({ model.refresh() }) else null,f,hourly,small=i>0,band=band,sources=sources,
                                     zoom=if(!settings && !past && Feature.ZOOM in f) ({ direction ->
                                         val periods=if(hourly) hourPeriods else dayPeriods
                                         periods.getOrNull(periods.indexOf(period)+direction)?.let { setPeriod(it) }
@@ -434,6 +392,7 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                                     if(settings) previewSelection=slots[it].id() else selection=slots[it].id()
                                 }
                             }
+                            ChartActions()
                         }
                     }
                 }
@@ -554,6 +513,61 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
             selection=""; model.demoMode=false; search=false; model.refresh(it)
         }
     }
+}
+
+@Composable
+private fun SourceButton(mix:ThermalSource,slot:Slot,base:ForecastModel,personal:PersonalResult?,personalMode:Int,units:Units) {
+    var open by remember { mutableStateOf(false) }
+    TextButton({open=true},contentPadding=PaddingValues(horizontal=4.dp)) {
+        Text("${units.degrees} · ${mix.models.sourceTitle()} ▾",fontSize=13.sp)
+    }
+    if(!open) return
+    val info=origin(base,personal,slot,personalMode)
+    AlertDialog({open=false},title={Text("Источники температуры",fontSize=19.sp)},
+        text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            Text(slot.w.format(if(slot.day) "d MMMM" else "d MMMM · HH:mm")+" · "+info.fullMode)
+            Row {
+                Text("Модель",Modifier.weight(1.6f),color=colors.primary)
+                Text(if(slot.day) "День" else "Вес",Modifier.weight(1f),color=colors.primary)
+                if(slot.day) Text("Ночь",Modifier.weight(1f),color=colors.primary)
+            }
+            HorizontalDivider()
+            mix.models.forEach { m ->
+                Row {
+                    Text(m.label,Modifier.weight(1.6f))
+                    Text(mix.percent(m),Modifier.weight(1f))
+                    if(slot.day) Text(mix.percent(m,true),Modifier.weight(1f))
+                }
+            }
+            if(mix.models.isEmpty()) Text("Нет данных")
+            else Text("Вес в расчёте температуры, округлён до целого процента.",fontSize=12.sp)
+            var more by remember { mutableStateOf(false) }
+            if(info.details.isNotBlank() || info.context.isNotBlank()) {
+                TextButton({more=!more}) { Text(if(more) "Свернуть" else "Подробнее о подборе") }
+                if(more) Text((info.details+"\n"+info.context).trim())
+            }
+        }},
+        confirmButton={TextButton({open=false}) { Text("Закрыть") }})
+}
+
+@Composable
+private fun OverlayButton(caption:String,source:ForecastModel?,tint:Color,choices:List<ForecastModel>,
+                          choose:(ForecastModel?)->Unit) {
+    var open by remember { mutableStateOf(false) }
+    TextButton({open=true},contentPadding=PaddingValues(horizontal=4.dp)) {
+        Text("$caption ▾",color=if(source==null) colors.primary else tint,fontSize=13.sp)
+    }
+    if(open) AlertDialog({open=false},title={ Text("Наложить прогноз") },
+        text={Column(Modifier.verticalScroll(rememberScrollState())) {
+            Text("Второй прогноз показан пунктиром. Основная модель сохранится.")
+            choices.forEach { item ->
+                TextButton({ choose(if(source==item) null else item); open=false },Modifier.fillMaxWidth()) {
+                    Text(item.label+if(source==item) " ✓" else "")
+                }
+            }
+        }},
+        dismissButton={if(source!=null) TextButton({choose(null);open=false}) { Text("Убрать наложение") }},
+        confirmButton={TextButton({open=false}) { Text("Закрыть") }})
 }
 
 @Composable

@@ -115,7 +115,7 @@ fun Options.plotRows(metric: Metric) = order.filter {
 @Composable
 internal fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Metric, ink: Color, faint: Color,
          accent: Color, compact: Boolean, overlay: List<Slot?>, overlayColor: Color,
-         refresh: (() -> Unit)?, features:Features, small:Boolean=false,
+         refresh: (() -> Unit)?, features:Features, hourly:Boolean, small:Boolean=false,
          band:List<Band> = emptyList(),sources:List<ThermalSource> = emptyList(),
          zoom:((Int)->Unit)?=null,choose: (Int) -> Unit) {
     if (slots.isEmpty()) return
@@ -136,7 +136,12 @@ internal fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Me
     val ranges=if(temperature) band else emptyList()
     val numbers=remember(values,extra,feels,ranges) { (values+extra+feels).flatMap { listOfNotNull(it.first,it.second) }+
         ranges.flatMap { listOfNotNull(it.main?.low,it.main?.high,it.night?.low,it.night?.high) } }
-    val light=remember(slots) { slots.map { it.lightSections() } }
+    val light=if(hourly && (Feature.NIGHT in features || Feature.SUN_ROW in features))
+        remember(slots) { slots.map { it.lightSections() } } else emptyList()
+    val grouped=if(temperature && Feature.GROUP_TEMP in features) remember(slots,values,selected,features) {
+        val focus=if(Feature.CURSOR in features) selected.coerceAtLeast(0) else selected
+        slots.temperatureLabels(values.map { it.first },focus) to slots.temperatureLabels(values.map { it.second },focus)
+    } else null
     val shortHours=slots.none { it.day } && slots.sumOf { it.span }<=24
     val ticks=remember(slots) {
         slots.map { slot ->
@@ -209,9 +214,9 @@ internal fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Me
         val bottom = (190-reduction)*d
         val clear=Feature.CLEAR in features
         val line = faint.copy(alpha=if(clear) .09f else .16f)
-        if(Feature.NIGHT in features) slots.forEachIndexed { i,s ->
+        if(hourly && Feature.NIGHT in features) slots.indices.forEach { i ->
             light[i].forEach { section ->
-                if(!section.daylight) drawRect(Color(0xff5268ba).copy(alpha=if(s.day) .09f else .18f),
+                if(!section.daylight) drawRect(Color(0xff5268ba).copy(alpha=.18f),
                     Offset((i+section.start)*cell,0f),Size((section.end-section.start)*cell,size.height))
             }
         }
@@ -362,14 +367,19 @@ internal fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Me
                 val (main,other)=values[i]
                 val sign=if(metric==Metric.WIND) 1 else -1
                 fun label(v:Int,second:Boolean,tint:Color) {
+                    val labelX=if(grouped==null) x else {
+                        val pos=(if(second) grouped.second else grouped.first)[i] ?: return
+                        (pos+.5f)*cell
+                    }
                     fun near(j:Int)=values.getOrNull(j)?.let { if(second) it.second else it.first }
                     val a=near(i-1)
                     val b=near(i+1)
                     val extreme=temperature && Feature.EXTREMES in features && maxValue!=minValue && (v==maxValue || v==minValue)
-                    if(!cursor && !extreme && Feature.SPARSE in features && a!=null && b!=null &&
+                    val repeated=grouped!=null && (a==v || b==v)
+                    if(!cursor && !extreme && !repeated && Feature.SPARSE in features && a!=null && b!=null &&
                         (v in min(a,b)..max(a,b)) && abs(v-a)<3) return
                     val caption=if(metric==Metric.SNOWFALL) (v/10.0).fmt() else v.number()
-                    text(caption,x,y(v)+(if(second) -sign else sign)*15*d,
+                    text(caption,labelX,y(v)+(if(second) -sign else sign)*15*d,
                         if(extreme) (if(v==maxValue) Color(0xffed893e) else blue) else tint,if(extreme) font+2 else font)
                 }
                 main?.let { label(it,false,color) }
@@ -421,7 +431,7 @@ internal fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Me
                     }
                 }
             }
-            if(!small && Feature.SUN_ROW in features) {
+            if(hourly && !small && Feature.SUN_ROW in features) {
                 light[i].forEach { section ->
                     val yy=size.height-(50-axisSaving)*d
                     drawLine(if(section.daylight) Color(0xffefac36) else faint.copy(alpha=.26f),

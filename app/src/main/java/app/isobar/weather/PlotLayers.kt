@@ -42,6 +42,22 @@ internal fun Slot.lightSections():List<LightSection> {
 
 internal fun Slot.hourTick()=w.format(if(w.time.minute==0) "HH" else "HH:mm")
 
+// The key owns the label; its value is the position in column units, including half steps.
+internal fun List<Slot>.temperatureLabels(values:List<Int?>,selected:Int):Map<Int,Float> = buildMap {
+    var start=0
+    while(start<values.size) {
+        val value=values[start]
+        var end=start
+        while(value!=null && end<values.lastIndex && values[end+1]==value &&
+            this@temperatureLabels[end+1].day==this@temperatureLabels[start].day) end++
+        if(value!=null) {
+            val pos=if(selected in start..end) selected.toFloat() else (start+end)/2f
+            put(pos.toInt(),pos)
+        }
+        start=end+1
+    }
+}
+
 internal data class ThermalSource(val main:Map<ForecastModel,Double>,val night:Map<ForecastModel,Double>?=null) {
     val models=ForecastModel.entries.filter { it in main || night?.containsKey(it)==true }
     val key=models.joinToString { it.name }

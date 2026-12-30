@@ -26,11 +26,12 @@ enum class Feature(val title:String) {
     QUICK("Погода за окном на главном экране"), AGREEMENT("Согласие моделей на главном экране"),
     THERMAL("Цвет линии по температуре"), SHADE("Заливка под температурой"),
     BAND("Коридор температур моделей"), SOURCE_ROW("Источники температуры"),
-    WET_COLOR("Цвет по типу осадков"), SUN_ROW("Полоса светового дня"),
+    WET_COLOR("Цвет по типу осадков"), SUN_ROW("Полоса светового дня · по часам"),
     CLEAR("Мягкая сетка, границы недель и ореол курсора"),
     EXTREMES("Выделять максимум и минимум температуры"), CROSS("Отметки перехода через 0 °C"),
     SPARSE("Только значимые подписи"), CURSOR("Подписи только у курсора"),
-    MAE("График средней ошибки по дням в «Точности»")
+    MAE("График средней ошибки по дням в «Точности»"),
+    GROUP_TEMP("Объединять одинаковые температуры")
 }
 
 data class Features(
@@ -80,6 +81,8 @@ internal fun FeaturePanel(section:FeatureGroup,f:Features,change:(Features)->Uni
             hint("Коридор загружает включённые модели. Границы — их минимум и максимум, не гарантия точности. Коснитесь столбца для подробностей.")
             switches(listOf(Feature.WET_COLOR,Feature.SUN_ROW,Feature.CLEAR,Feature.EXTREMES,Feature.CROSS))
             hint("Осадки в час пика: синий — дождь, светлый — снег, бирюзовый — смесь дождя и снега, фиолетовый — ледяные осадки, оранжевый — гроза, серый — тип неизвестен.")
+            switches(listOf(Feature.GROUP_TEMP))
+            hint("Одна подпись по центру одинаковых значений подряд. При касании она переходит к выбранной точке. День и ночь считаются отдельно.")
             listOf(Feature.SPARSE,Feature.CURSOR).forEach { item ->
                 Toggle(item.title,item in f) {
                     change(f.copy(enabled=(f.enabled-Feature.SPARSE-Feature.CURSOR)+if(item in f) emptySet() else setOf(item)))

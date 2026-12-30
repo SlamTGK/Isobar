@@ -8,6 +8,23 @@ import java.time.ZonedDateTime
 class PlotLayersTest {
     private val f=demo()
 
+    @Test fun repeatedTemperaturesUseTheMiddleUntilSelected() {
+        val slots=List(5) { Slot(f.now) }
+        val temps=listOf(-15,-15,-15,-14,-14)
+        assertEquals(mapOf(1 to 1f,3 to 3.5f),slots.temperatureLabels(temps,-1))
+        assertEquals(mapOf(0 to 0f,3 to 3.5f),slots.temperatureLabels(temps,0))
+        assertEquals(mapOf(1 to 1f,4 to 4f),slots.temperatureLabels(temps,4))
+    }
+
+    @Test fun missingValuesAndDailyBoundaryBreakGroups() {
+        val slots=List(5) { Slot(f.now,day=it>0) }
+        assertEquals(mapOf(0 to 0f,1 to 1f,3 to 3.5f),slots.temperatureLabels(listOf(4,4,null,4,4),-1))
+        assertEquals(mapOf(2 to 2.5f),slots.temperatureLabels(listOf(null,-2,-2,-2,-2),-1))
+        assertFalse(Feature.GROUP_TEMP in Features())
+        val settings=Features(enabled=setOf(Feature.GROUP_TEMP))
+        assertEquals(settings,Features.decode(settings.encode()))
+    }
+
     @Test fun lightUsesTickCentreAndExactMinutes() {
         val w=f.now.copy(time=ZonedDateTime.parse("2026-12-31T16:00:00Z"),
             sun=Daylight(LocalTime.of(9,0),LocalTime.of(16,36),456))
