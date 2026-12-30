@@ -1,0 +1,1 @@
+Forecast Accuracy is now on the home screen. Try the experimental Smart Forecast and check its performance against your default model. Compare predictions with station measurements and diary entries, transfer your full verification history, and find options faster in the redesigned settings.

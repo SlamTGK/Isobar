@@ -1,0 +1,10 @@
+Which forecast works best where you live? Isobar saves model forecasts in advance and checks them against measurements from a nearby METAR weather station or your own weather diary. See how far forecasts were off and how often a model matched the observed temperature within your chosen tolerance.
+
+Keep your preferred model, let Isobar pick a model for each weather variable, or try the experimental Smart Forecast, which blends temperatures from several models. The comparison tab checks whether these choices improved on the regular forecast for the same hours. Until there is enough history, Isobar uses your default model.
+
+• Interactive hourly charts up to 72 hours and day/night charts up to 15 days
+• Seven forecast options via Open-Meteo, with a second model overlay
+• Forecast verification history, a local weather diary, and export and import
+• Customizable home-screen widgets, weather alerts, colors, and units
+
+The app interface is in Russian. No ads or account required. Forecasts use Open-Meteo; optional station verification uses NOAA Aviation Weather Center. Your weather diary and verification results stay on your device.
