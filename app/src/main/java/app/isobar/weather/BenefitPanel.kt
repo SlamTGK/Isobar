@@ -45,7 +45,7 @@ internal fun BenefitPanel(model:ScreenModel,db:Journal,rows:List<Point>,selected
     var days by period
     var lead by remember { mutableIntStateOf(24) }
     var metric by remember(lead,selected) { mutableStateOf(Field.TEMP) }
-    val fields=if(selected=="#" || lead!=0) factors else factors-Field.RAIN
+    val fields=factors
     Row(verticalAlignment=Alignment.CenterVertically) {
         Text("Помог ли подбор?",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
         Explain("Помог ли подбор?","Варианты рассчитываем заранее на одних данных. Каждый сравниваем с обычным прогнозом для тех же часов, включая возврат к основной модели. Положительный выигрыш означает меньшую ошибку. «Медиана» — середина отсортированных температур для контроля.")
@@ -59,6 +59,7 @@ internal fun BenefitPanel(model:ScreenModel,db:Journal,rows:List<Point>,selected
     else Text("Завтрашний день 06–18 или следующая ночь 18–06. Нужны замеры за каждый час. При равенстве берём первый час.",fontSize=13.sp)
     if(lead==0) Text("Текущая оценка: проверяем только замеры, сделанные после получения данных.",fontSize=13.sp)
     if(selected==null) { Text("Выберите источник наблюдений.");return }
+    if(selected.startsWith("+")) Text(if(selected.reference(metric)=="#") "Проверка по вашим отметкам" else "Проверка по станции",fontSize=13.sp)
     val evaluation by produceState<Evaluation?>(null,rows,selected,primary,days,lead,metric,revision,db.trialRevision.intValue) {
         value=null
         value=withContext(Dispatchers.IO) {

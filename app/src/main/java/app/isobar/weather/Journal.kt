@@ -134,7 +134,7 @@ internal class Journal private constructor(context:Context):SQLiteOpenHelper(con
         val rows=read(city,days,0)
         val station=activeSource(rows,options.getString("station:${city.key}","").orEmpty(),now)
         val engine=ForecastEngine(original,primary,fresh,rows,station,now,
-            station=="#" && options.getBoolean("adjust:${city.key}",false),days) { lead ->
+            (station=="#" || station?.startsWith("+")==true) && options.getBoolean("adjust:${city.key}",false),days) { lead ->
                 read(city,days,lead,onlyLead=true)
             }
         val result=if(visible && mode>0) engine.result(mode) else original
@@ -210,6 +210,28 @@ internal class Journal private constructor(context:Context):SQLiteOpenHelper(con
     }
 }
 
+internal fun currentPrecip(wx:String,raw:String):Pair<Int?,Int?> {
+    val group=wx.split(' ').firstOrNull { it.matches(Regex("[+-]?(SH|TS|FZ)?(DZ|RA|SN|SG|PL|GR|GS|UP)+")) }
+        ?: return (if(raw.split(' ').takeWhile { it !in listOf("TEMPO","BECMG","RMK","NOSIG") }.contains("CAVOK")) 0 else null) to null
+    val kind=when {
+        "GR" in group || "GS" in group -> 6
+        "FZ" in group || "PL" in group -> 5
+        "SN" in group && "RA" in group -> 4
+        "SN" in group || "SG" in group -> 3
+        "RA" in group -> 2
+        "DZ" in group -> 1
+        else -> 7
+    }
+    return kind to when(group.first()) { '-' -> 1; '+' -> 3; else -> 2 }
+}
+
+internal fun Point.siteName()=when(id) {
+    "@UAUU" -> "Аэропорт Костанай"
+    "@UACC" -> "Аэропорт Астана"
+    "@UAAA" -> "Аэропорт Алматы"
+    else -> stationName ?: "Метеостанция"
+}+" (${id.drop(1)})"
+
 private fun metar(city:City,args:String):List<Point> {
     val a=JSONArray(OpenMeteo.get("https://aviationweather.gov/api/data/metar?format=json&$args").ifBlank { "[]" })
     return (0 until a.length()).mapNotNull {
@@ -221,7 +243,9 @@ private fun metar(city:City,args:String):List<Point> {
         val wind=r.optDouble("wspd").takeIf { it.isFinite() }?.times(.514444)
         // AWC: precip is the measured one-hour total (inches). Absence is not zero.
         val mm=r.optDouble("precip").takeIf { it.isFinite() && it>=0 }?.times(25.4)
+        val (wet,level)=currentPrecip(r.optString("wxString"),r.optString("rawOb"))
         Point("@"+r.getString("icaoId"),r.getLong("obsTime"),temp=temp,km=km,sky=sky,wind=wind,
+            instantRain=wet,instantLevel=level,stationName=r.optString("name").take(100).ifBlank { null },
             issued=runCatching { Instant.parse(r.getString("receiptTime").replace(' ','T')).epochSecond }.getOrElse { epoch() },
             mm=mm,fullHour=mm!=null,rain=mm?.let { if(it>0) 7 else 0 },
             gust=r.optDouble("wgst").takeIf { it.isFinite() }?.times(.514444))

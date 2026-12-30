@@ -29,13 +29,41 @@ internal fun combineFields(base:Weather,thermal:Weather?,temp:Double?,wind:Weath
 
 internal fun activeSource(rows:List<Point>,pref:String,now:Long):String? {
     if(pref=="#") return pref
-    return stations(rows,now).firstOrNull { now-it.t<=10800 && (pref.isEmpty() || pref==it.id) }?.id
+    val id=stations(rows,now).firstOrNull { now-it.t<=10800 && (pref.isEmpty() || pref=="+" || pref==it.id) }?.id
+    return if(pref=="+" && id!=null) "+$id" else id
+}
+
+internal fun String?.reference(f:Field)=if(this?.startsWith("+@")==true)
+    if(f==Field.SKY || f.precip) "#" else drop(1) else this
+
+// Only temperature can be reconstructed without inventing an event or wind direction.
+internal fun Forecast.atCurrent(target:ZonedDateTime):Weather? {
+    val t=target.toEpochSecond()
+    if(now.time.toEpochSecond()==t) return now
+    if(abs(now.time.toEpochSecond()-t)>3600) return null
+    val start=Math.floorDiv(t,3600L)*3600
+    val a=byTime[start]?.temp ?: return null
+    val b=if(t==start) a else byTime[start+3600]?.temp ?: return null
+    return Weather(target,a+(b-a)*(t-start)/3600.0,null,null,null,null,null,null,null,null,null)
 }
 
 internal class ForecastEngine(private val original:PersonalResult,private val primary:ForecastModel,
     private val reports:Map<ForecastModel,Report>,rows:List<Point>,val station:String?,
     val now:Long,private val adjust:Boolean,days:Int,loader:((Int)->List<Point>)?=null) {
-    private val advisor=Advisor(rows,station,reports.keys.toList(),now,primary,days,loader)
+    private val advisors=mutableMapOf<String?,Advisor>()
+    private val advisorFor:(Field)->Advisor={ f ->
+        val id=station.reference(f)
+        advisors.getOrPut(id) { Advisor(rows,id,reports.keys.toList(),now,primary,days,loader) }
+    }
+    private val siteLabel=stations(rows,now).find { it.id==station.reference(Field.TEMP) }?.siteName()
+    private val localBias by lazy {
+        val site=rows.filter { it.id==station.reference(Field.TEMP) && it.temp!=null && it.issued<=now }.sortedBy { it.t }
+        val offsets=rows.filter { it.id=="#" && it.temp!=null && it.issued<=now }.mapNotNull { p ->
+            nearest(site,p.t)?.let { it.t to (it.temp!!-p.temp!!) }
+        }.distinctBy { it.first }
+        val n=offsets.map { it.first.date(original.forecast.now.time.zone) }.distinct().size
+        if(n>=7 && offsets.size>=30) (offsets.map { it.second }.median()*n/(n+14.0)).coerceIn(-3.0,3.0) else null
+    }
     private val age=reports.mapValues { (now-it.value.stamp/1000)/3600.0 }
     private val cache=mutableMapOf<Pair<Long,Boolean>,Frame>()
     val forecast get()=original.forecast
@@ -49,11 +77,11 @@ internal class ForecastEngine(private val original:PersonalResult,private val pr
         val current=w===forecast.now
         return cache.getOrPut(w.time.toEpochSecond() to current) { Frame(w,current) }
     }
-    inner class Frame(val w:Weather,current:Boolean) {
+    inner class Frame(val w:Weather,private val current:Boolean) {
         private val t=w.time.toEpochSecond()
         private val lead=if(current) 0 else ratingLead(t-now)
         private val samples=reports.mapNotNull { (m,r) ->
-            val value=if(current) r.forecast.now.takeIf { it.time.toEpochSecond()==t } else r.forecast.byTime[t]
+            val value=if(current) r.forecast.atCurrent(w.time) else r.forecast.byTime[t]
             value?.let { m to it }
         }.toMap()
         private val temps=samples.mapNotNull { (m,s)->s.temp?.let { m to it } }.toMap()
@@ -63,8 +91,7 @@ internal class ForecastEngine(private val original:PersonalResult,private val pr
             when {
                 issue.isNotEmpty() -> Choice(null,issue)
                 lead==null -> Choice(null,"Вне срока подбора")
-                f==Field.RAIN && station!="#" && lead==0 -> Choice(null,"Для текущих осадков нужны личные отметки")
-                else -> advisor.select(lead,f,w.time,samples.filterValues {
+                else -> advisorFor(f).select(lead,f,w.time,samples.filterValues {
                     when(f) { Field.SKY -> it.clouds;Field.RAIN -> it.mm;Field.WIND -> it.speed;else -> it.temp }!=null
                 }.keys)
             }
@@ -78,7 +105,12 @@ internal class ForecastEngine(private val original:PersonalResult,private val pr
             val mix=if(mode==3) smart else null
             for(f in if(mode==1) listOf(Field.TEMP) else factors) {
                 val c=choice(f)
-                val a=if(f==Field.TEMP && mix!=null) mix.advice else c.advice
+                var a=if(f==Field.TEMP && mix!=null) mix.advice else c.advice
+                if(mode==1 && current && a!=null && reports[a.source]?.forecast?.now?.time?.toEpochSecond()!=t) {
+                    reasons[f]="Для замены всего прогноза нужно совпадение времени. Обновите все модели."
+                    continue
+                }
+                if(f==Field.TEMP && adjust && station?.startsWith("+")==true) a=a?.copy(bias=localBias ?: 0.0)
                 if(a!=null) used[f]=a
                 reasons[f]=if(a==null) c.why else buildString {
                     append(if(a.contributors.size>1) a.contributors.entries.joinToString { "${it.key.label} ${(it.value*100).roundToInt()}%" } else a.source.label)
@@ -88,7 +120,13 @@ internal class ForecastEngine(private val original:PersonalResult,private val pr
                 }
             }
             val c=choice(Field.TEMP)
-            val context=if(c.count==0) "" else buildString {
+            val context=buildString {
+                append("Температура на ${w.time.format(java.time.format.DateTimeFormatter.ofPattern("HH:mm"))}: ${temps.size} из ${reports.size} моделей.")
+                val interpolated=temps.keys.filter { current && reports.getValue(it).forecast.now.time.toEpochSecond()!=t }
+                if(interpolated.isNotEmpty()) append(" По часовым данным: ${interpolated.joinToString { it.label }}.")
+                if(adjust && station?.startsWith("+")==true && localBias==null) append(" Для поправки нужны 30 пар термометр / станция за 7 дат.")
+                if(c.members.isEmpty()) return@buildString
+                append("\n")
                 val block=w.time.hour/6*6
                 append("Температура · в интервале $block–${block+6} ч: ${c.localCount} из ${c.count} проверок.")
                 append(" Все кандидаты ошибались в одну сторону в ${c.sameSide} случаях.")
@@ -138,6 +176,7 @@ internal class ForecastEngine(private val original:PersonalResult,private val pr
         }
         return original.copy(forecast=Forecast(current.weather,values),current=current.used,hours=hours,mixed=mode>=2,
             reasons=why,currentReasons=current.reasons,contexts=contexts,currentContext=current.context,
-            factSource=if(station=="#") "Мои отметки" else "Станция ${station?.drop(1)}")
+            factSource=if(station=="#") "Мои отметки" else (siteLabel ?: "Станция ${station?.removePrefix("+")?.drop(1)}")+
+                if(station?.startsWith("+")==true) " + мои отметки" else "")
     }
 }

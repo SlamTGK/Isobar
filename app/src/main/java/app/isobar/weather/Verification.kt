@@ -80,7 +80,7 @@ internal data class Performance(val index:Int,val baseline:Rank,val result:Rank,
     val bySpread:Map<String,List<Check>>)
 
 internal fun verify(trials:List<Trial>,obs:List<Point>,station:String,field:Field,now:Long,zone:ZoneId):List<Performance> {
-    val facts=Facts(obs.filter { it.id==station },field,now,trials.firstOrNull()?.lead==0)
+    val facts=Facts(obs.filter { it.id==station.reference(field) },field,now,trials.firstOrNull()?.lead==0)
     val used=mutableSetOf<Long>()
     val actual=trials.filter { it.station==station && it.t<=now && it.issued<=now && (it.lead==0 || it.issued<it.t) }
         .sortedByDescending { it.t }.mapNotNull { trial ->

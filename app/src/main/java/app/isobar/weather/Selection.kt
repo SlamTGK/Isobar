@@ -147,7 +147,7 @@ internal class Advisor(rows:List<Point>,selected:String?,private val models:List
     private var lastLead=-1
     private fun matched(lead:Int,f:Field)=cache.getOrPut(lead to f) {
         val points=byLead.getOrPut(lead) { loader?.invoke(lead).orEmpty() }
-        if(points.size<60) emptyMap() else matches(points,
+        matches(points,
             facts.getOrPut(f to (lead==0)) { Facts(observations,f,now,lead==0) },lead,f,models,since)
     }
     private fun pool(lead:Int,f:Field,allowed:Set<ForecastModel>,zone:ZoneId)=pools.getOrPut(Triple(lead,f,allowed)) {
@@ -168,7 +168,7 @@ internal class Advisor(rows:List<Point>,selected:String?,private val models:List
     fun select(lead:Int,f:Field,target:ZonedDateTime,allowed:Set<ForecastModel> = models.toSet()):Choice {
         val key=Key(lead,f,allowed,target.monthValue%12/3,target.hour/6)
         return decisions.getOrPut(key) {
-            if(allowed.size<2) return@getOrPut Choice(null,"Нет двух свежих прогнозов на этот час")
+            if(allowed.size<2) return@getOrPut Choice(null,"На одно время есть данные у ${allowed.size} из ${models.size} моделей. Обновите все модели.")
             if(lead!=lastLead) {
                 // Keep only the compact decisions for earlier horizons, not a year of paired samples.
                 pools.clear()
@@ -177,9 +177,18 @@ internal class Advisor(rows:List<Point>,selected:String?,private val models:List
                 lastLead=lead
             }
             val live=pool(lead,f,allowed,target.zone)
-            if(live.size>=2) decide(live,target,false,primary)
-            else if(lead==24 || lead==48) decide(pool(-lead,f,allowed,target.zone),target,true,primary)
-            else Choice(null,"Мало общих проверок")
+            if(live.size>=2) return@getOrPut decide(live,target,false,primary)
+            if(lead==24 || lead==48) {
+                val archive=pool(-lead,f,allowed,target.zone)
+                if(archive.size>=2) return@getOrPut decide(archive,target,true,primary)
+            }
+            val pairs=matched(lead,f).filterKeys { it in allowed }.values.sortedByDescending { it.size }
+            val first=pairs.firstOrNull().orEmpty()
+            val common=pairs.drop(1).map { other -> first.keys.filter { first[it]?.observed==other[it]?.observed } }
+                .maxByOrNull { it.size }.orEmpty()
+            val dates=common.map { it.date(target.zone) }.distinct().size
+            Choice(null,if(common.size>=30 && dates>=7) "Недостаточное покрытие общих часов"
+                else "Общих проверок: ${common.size}/30 · дней: $dates/7",count=common.size,days=dates)
         }
     }
     fun choose(lead:Int,f:Field,target:ZonedDateTime)=select(lead,f,target).advice

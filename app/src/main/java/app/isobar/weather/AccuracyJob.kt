@@ -87,10 +87,13 @@ internal fun CollectionSettings(model:ScreenModel,db:Journal) {
 internal suspend fun Journal.update(city:City,models:List<ForecastModel>,cache:Map<ForecastModel,Report>,
                                     primary:ForecastModel,visible:Boolean=false) {
     val result=mutableMapOf<ForecastModel,Report>()
-    for(m in models) {
+    for(m in models.sortedByDescending { it==primary }) {
         currentCoroutineContext().ensureActive()
         try {
-            result[m]=listOfNotNull(cache[m],cached(city,m)).filter { it.fresh() }.maxByOrNull { it.stamp } ?: OpenMeteo.fetch(city,m).let {
+            val target=result[primary]?.forecast?.now?.time?.toInstant()
+            result[m]=listOfNotNull(cache[m],cached(city,m)).filter {
+                it.fresh() && (target==null || it.forecast.now.time.toInstant()==target)
+            }.maxByOrNull { it.stamp } ?: OpenMeteo.fetch(city,m).let {
                 Report(it,OpenMeteo.decode(it),System.currentTimeMillis())
             }
         } catch(_:java.io.IOException) { continue } catch(_:org.json.JSONException) { continue }

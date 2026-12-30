@@ -292,12 +292,15 @@ class ScreenModel(app: Application) : AndroidViewModel(app) {
         return report.forecast
     }
 
-    fun compare() {
+    fun compare(force:Boolean=false) {
         if (loading || comparing) return
         val place=city
         comparing=true
         comparisonJob=viewModelScope.launch {
             try {
+                val target=data?.now?.time?.toInstant()
+                val sync=force || target==null || epoch()-target.epochSecond>=900 ||
+                    reports.filterKeys { it in availableModels() }.values.any { it.forecast.now.time.toInstant()!=target || !it.fresh() }
                 coroutineScope {
                     availableModels().forEach { mode ->
                         launch load@{
@@ -307,7 +310,7 @@ class ScreenModel(app: Application) : AndroidViewModel(app) {
                                 if(mode==selectedModel) display(place,saved,mode)
                                 else reports=reports+(mode to saved)
                             }
-                            if (saved?.fresh()==true) return@load
+                            if (!sync && saved?.fresh()==true && saved.forecast.now.time.toInstant()==target) return@load
                             val report=try { download(place,mode) }
                                 catch (e: CancellationException) { throw e }
                                 catch (_: Exception) { return@load }

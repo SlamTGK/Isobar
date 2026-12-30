@@ -18,18 +18,20 @@ internal fun epoch()=System.currentTimeMillis()/1000
 internal data class Point(val id:String,val t:Long,val lead:Int=0,val issued:Long=t,
     val temp:Double?=null,val sky:Int?=null,val rain:Int?=null,val strength:Int?=null,
     val flags:Int?=null,val wind:Double?=null,val chance:Int?=null,val km:Double?=null,
-    val mm:Double?=null,val fullHour:Boolean=false,val suggested:Int=0,val gust:Double?=null) {
+    val mm:Double?=null,val fullHour:Boolean=false,val suggested:Int=0,val gust:Double?=null,
+    val instantRain:Int?=null,val instantLevel:Int?=null,val stationName:String?=null) {
     fun encode()=listOf(temp,sky,rain,strength,flags,wind,chance,km,mm,if(fullHour) 1 else 0,suggested,gust)
-        .joinToString("|"){it?.toString().orEmpty()}
+        .joinToString("|"){it?.toString().orEmpty()} + if(!id.startsWith("@")) "" else
+            "|${instantRain ?: ""}|${instantLevel ?: ""}|${stationName.orEmpty().replace('|',' ')}"
     companion object {
         fun decode(id:String,t:Long,lead:Int,issued:Long,v:String):Point {
             val a=v.split('|')
-            require(a.size==8 || a.size==12)
+            require(a.size==8 || a.size==12 || a.size==15 && id.startsWith("@"))
             fun number(i:Int)=a.getOrNull(i)?.takeIf { it.isNotEmpty() }?.toDouble()?.also { require(it.isFinite()) }
             fun int(i:Int)=a.getOrNull(i)?.takeIf { it.isNotEmpty() }?.toInt()
             require(int(9) in listOf(null,0,1))
             return Point(id,t,lead,issued,number(0),int(1),int(2),int(3),int(4),number(5),int(6),number(7),
-                number(8),int(9)==1,int(10) ?: 0,number(11))
+                number(8),int(9)==1,int(10) ?: 0,number(11),int(12),int(13),a.getOrNull(14)?.ifBlank { null })
         }
     }
 }
@@ -137,7 +139,10 @@ internal fun skyLoss(delta:Double)=when(abs(delta).toInt()) {0->0.0;1->.35;2->.7
 // always belong to the instant of measurement. Never turn a dry instant into a dry hour.
 internal class Facts(observations:List<Point>,val field:Field,val now:Long,val current:Boolean=false) {
     private val interval=field.precip && !current
-    private val obs=observations.filter { o ->
+    private val obs=observations.map {
+        if(current && field.precip && it.id.startsWith("@"))
+            it.copy(rain=it.instantRain,strength=it.instantLevel,mm=null,fullHour=false) else it
+    }.filter { o ->
         o.t<=now && o.issued<=now && o.value(field)!=null && (field!=Field.TYPE || o.rain in 1..6) &&
             !(field==Field.SKY && o.suggested and 1!=0 || field.precip && o.suggested and 2!=0) &&
             (!field.precip || if(current) !o.fullHour else o.fullHour || (o.rain ?: 0)>0 && field!=Field.CHANCE && field!=Field.AMOUNT)

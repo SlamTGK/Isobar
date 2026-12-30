@@ -46,9 +46,17 @@ internal fun CompareDialog(model: ScreenModel,current: Slot?,hourly: Boolean,mod
                     Text("Основная модель: ${model.selectedModel.label}")
                 }
                 if(model.comparing && provider.mode!=0) Text("Проверяем доступные модели…",fontSize=13.sp)
-                else if(provider.details.isNotEmpty()) Text(provider.details,fontSize=13.sp,lineHeight=18.sp,color=colors.onSurfaceVariant)
+                else if(provider.details.isNotEmpty()) {
+                    val lines=provider.details.lines()
+                    if(lines.size<=2) Text(provider.details,fontSize=13.sp,lineHeight=18.sp,color=colors.onSurfaceVariant)
+                    else {
+                        Text(lines.first(),fontSize=13.sp,color=colors.onSurfaceVariant)
+                        AccuracyHelp("Почему выбран этот прогноз?",provider.details)
+                    }
+                }
                 if(model.comparing) LinearProgressIndicator(Modifier.fillMaxWidth())
                 else if(provider.context.isNotEmpty()) AccuracyHelp("Какие данные вошли в расчёт?",provider.context)
+                TextButton({model.compare(force=true)},enabled=!model.loading && !model.comparing) { Text("Обновить все модели") }
                 if(Feature.ACCURACY in Features.decode(model.prefs.getString("features",null))) AccuracyPanel(model,units,result)
                 Text("Нажмите на модель для подробностей",fontSize=12.sp,lineHeight=16.sp,color=colors.onSurfaceVariant)
                 model.availableModels().forEach { option ->
@@ -86,6 +94,7 @@ internal fun CompareDialog(model: ScreenModel,current: Slot?,hourly: Boolean,mod
                                 val stamp=Instant.ofEpochMilli(report.stamp).atZone(report.forecast.now.time.zone)
                                 if(target==null) Text("Данные на ${report.forecast.now.format("dd.MM HH:mm")}",fontSize=13.sp)
                                 Text("Загружено ${stamp.format(DateTimeFormatter.ofPattern("dd.MM HH:mm"))}",fontSize=13.sp)
+                                if(!report.fresh()) Text("Устарело · исключено из подбора")
                                 last?.let { Text("Температура до ${it.format("dd.MM HH:mm")}",fontSize=13.sp) }
                             }
                             if(!active) {

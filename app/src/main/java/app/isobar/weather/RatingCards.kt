@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.*
 import java.time.*
 import kotlin.math.*
+import kotlinx.coroutines.*
 
 @Composable
 internal fun Bar(percent:Double) {
@@ -33,19 +34,22 @@ internal fun RatingCards(data:List<Rank>,units:Units,zone:ZoneId,model:ScreenMod
     val field=data.first().field
     val numeric=field.numeric
     var sort by remember(field) { mutableIntStateOf(0) }
-    val ranks=remember(data,sort) { if(sort==0) data else data.sortedByDescending { it.quality() } }
+    var tolerance by remember(field) { mutableIntStateOf(2) }
+    fun score(r:Rank)=if(field==Field.TEMP) r.percent(tolerance.toDouble()) else r.quality()
+    val ranks=remember(data,sort,tolerance) { if(sort==0) data else data.sortedByDescending { score(it) } }
     val first=ranks.first()
     val n=first.pairs.size
     val days=remember(first,zone) { first.pairs.map { Instant.ofEpochSecond(it.t).atZone(zone).toLocalDate() }.distinct().size }
     val event=field in listOf(Field.RAIN,Field.FOG,Field.GALE,Field.STORM,Field.BLIZZARD)
     val ready=n>=30 && days>=7 && ranks.size>=2 && (!event || first.hits+first.missed>=5)
-    val tie=ranks.drop(1).firstOrNull()?.let { if(sort==0) abs(it.loss-first.loss)<field.threshold() else abs(it.quality()-first.quality())<1.0 }==true
+    val tie=ranks.drop(1).firstOrNull()?.let { if(sort==0) abs(it.loss-first.loss)<field.threshold() else abs(score(it)-score(first))<1.0 }==true
     val unit=when(field) {Field.TEMP -> units.degrees;Field.AMOUNT -> "мм";else -> "м/с"}
     val factor=if(field==Field.TEMP && units.fahrenheit) 1.8 else 1.0
-    val limit=if(field==Field.TEMP) "2 °C" else "2 $unit"
+    val limit=if(field==Field.TEMP) "$tolerance °C" else "2 $unit"
     val colors=MaterialTheme.colorScheme
     var expanded by remember(ranks) { mutableStateOf<ForecastModel?>(null) }
     if(numeric) Strip(listOf("По ошибке","По попаданиям"),sort) {sort=it}
+    if(field==Field.TEMP) Strip((1..5).map { "±$it °C" },tolerance-1) { tolerance=it+1 }
     Surface(Modifier.fillMaxWidth(),shape=MaterialTheme.shapes.medium,color=colors.primary.copy(alpha=.10f)) {
         Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
             Text(when {
@@ -84,7 +88,7 @@ internal fun RatingCards(data:List<Rank>,units:Units,zone:ZoneId,model:ScreenMod
         })
     ranks.forEachIndexed { i,r ->
         val chosen=expanded==r.model
-        val pct=r.quality()
+        val pct=score(r)
         Column(Modifier.fillMaxWidth().clickable { expanded=if(chosen) null else r.model }.padding(vertical=7.dp)) {
             Row {
                 Text("${i+1}. ${r.model.label}"+if(r.model==model.selectedModel) " ✓" else "",Modifier.weight(1f))
@@ -105,6 +109,12 @@ internal fun RatingCards(data:List<Rank>,units:Units,zone:ZoneId,model:ScreenMod
                 Text(if(abs(r.bias*factor)<.05) "Без заметного смещения" else
                     "В среднем ${if(r.bias>0) "завышает" else "занижает"} на ${(abs(r.bias)*factor).fmt()} $unit")
                 if(field==Field.TEMP) Text((1..3).joinToString(" · ") { "±$it °C: ${r.percent(it.toDouble()).fmt()}%" })
+                if(field==Field.TEMP && n>=30) {
+                    val parts=r.pairs.chunked((n+1)/2)
+                    Text("Средняя ошибка · первая → вторая половина проверок: "+parts.joinToString(" → ") { part ->
+                        (part.map { abs(it.delta) }.average()*factor).fmt()+" $unit"
+                    })
+                }
                 Text("В 90% проверок ошибка до ${(r.pairs.p90()*factor).fmt()} $unit")
                 Chart(r,zone)
             } else if(event) {
@@ -124,7 +134,55 @@ internal fun RatingCards(data:List<Rank>,units:Units,zone:ZoneId,model:ScreenMod
 }
 
 @Composable
-private fun Chart(rank:Rank,zone:ZoneId) {
+internal fun ComparisonChart(ranks:List<Rank>,model:ScreenModel,source:String,lead:Int,days:Int,zone:ZoneId,rows:List<Point>) {
+    var show by remember { mutableStateOf(false) }
+    TextButton({show=!show}) { Text("Прогноз и реальность "+if(show) "▴" else "▾") }
+    if(!show) return
+    val db=Journal.get(model.getApplication())
+    val city=model.city
+    val primary=model.selectedModel
+    val extra by produceState<Map<String,Map<Long,Double>>>(emptyMap(),rows,lead,source,primary,days,db.trialRevision.intValue) {
+        value=withContext(Dispatchers.IO) {
+            val now=epoch()
+            val result=mutableMapOf<String,Map<Long,Double>>()
+            if(lead>=0) {
+                val trials=db.trialRows(city,source,primary,lead,days)
+                val smart=verify(trials,rows,source,Field.TEMP,now,zone).find { it.index==3 }
+                if(smart!=null) result["Умный"]=smart.result.pairs.associate { it.t to it.predicted }
+                if(source.startsWith("@")) {
+                    val joint=db.trialRows(city,"+$source",primary,lead,days)
+                    val combined=verify(joint,rows,"+$source",Field.TEMP,now,zone).find { it.index==3 }
+                    if(combined!=null) result["Умный · совместный"]=combined.result.pairs.associate { it.t to it.predicted }
+                }
+            }
+            val other=if(source=="#") stations(rows,now).firstOrNull()?.id else "#"
+            if(other!=null) {
+                val obs=rows.filter { it.id==other && it.temp!=null && it.issued<=now }.sortedBy { it.t }
+                if(obs.isNotEmpty()) result[if(other=="#") "Термометр" else other.drop(1)]=ranks.first().pairs.mapNotNull { p ->
+                    nearest(obs,p.t,if(other=="#") 1800 else 900)?.let { p.t to it.temp!! }
+                }.toMap()
+            }
+            result
+        }
+    }
+    var index by remember(ranks) { mutableIntStateOf(0) }
+    Strip(ranks.map { it.model.label },index) { index=it }
+    val options=remember(ranks,index,extra) {
+        extra+ranks.filterIndexed { i,_ -> i!=index }.associate { r -> r.model.label to r.pairs.associate { it.t to it.predicted } }
+    }
+    var enabled by remember(options) { mutableStateOf(options.keys.take(2)) }
+    Text("Дополнительные линии · до трёх",fontSize=13.sp)
+    Row(Modifier.horizontalScroll(rememberScrollState())) {
+        options.keys.forEach { name ->
+            FilterChip(name in enabled,{ enabled=if(name in enabled) enabled-name else (enabled+name).takeLast(3) },{Text(name)})
+        }
+    }
+    if(lead>=0 && extra.keys.none { it.startsWith("Умный") }) Text("Проверенных расчётов «Умного» для этого источника пока нет.",fontSize=13.sp)
+    Chart(ranks[index],zone,options.filterKeys { it in enabled },ranks[index].model.label)
+}
+
+@Composable
+private fun Chart(rank:Rank,zone:ZoneId,extra:Map<String,Map<Long,Double>> = emptyMap(),name:String="Прогноз") {
     var full by remember { mutableStateOf(false) }
     var delta by remember { mutableStateOf(false) }
     var days by remember { mutableIntStateOf(7) }
@@ -142,13 +200,15 @@ private fun Chart(rank:Rank,zone:ZoneId) {
         val periods=listOf(1,3)+historyPeriods
         Strip(listOf("24 ч","3 дня")+historyPeriods.map { "$it дней" },periods.indexOf(days)) { days=periods[it];zoom=1f }
         if(delta) Text("Выше нуля — завышение · $unit",fontSize=13.sp)
-        else Row { Text("● Прогноз  ",color=colors.primary);Text("● Факт · $unit") }
+        else Row { Text("● $name  ",color=colors.primary);Text("● Факт · $unit") }
+        val palette=listOf(Color(0xffda8740),Color(0xffa47ee8),Color(0xffde617e))
         val count=(list.size/zoom).roundToInt().coerceIn(min(2,list.size),list.size)
         val start=(index-count/2).coerceIn(0,list.size-count)
         val points=list.subList(start,start+count)
         val bound=if(delta) max(1.0,ceil(points.maxOf { abs(it.delta) })) else 0.0
-        val low=if(delta) -bound else floor(points.minOf { min(it.predicted,it.actual) })
-        val high=if(delta) bound else max(low+1,ceil(points.maxOf { max(it.predicted,it.actual) }))
+        val other=extra.values.flatMap { values -> points.mapNotNull { values[it.t] } }
+        val low=if(delta) -bound else floor(min(points.minOf { min(it.predicted,it.actual) },other.minOrNull() ?: Double.MAX_VALUE))
+        val high=if(delta) bound else max(low+1,ceil(max(points.maxOf { max(it.predicted,it.actual) },other.maxOrNull() ?: -Double.MAX_VALUE)))
         val first=points.first().t
         val duration=max(1L,points.last().t-first)
         Row(Modifier.fillMaxWidth().height(if(full) 280.dp else 160.dp)) {
@@ -190,6 +250,17 @@ private fun Chart(rank:Rank,zone:ZoneId) {
                     }
                 }
                 val p=list[index]
+                if(!delta) extra.values.forEachIndexed { j,values ->
+                    points.forEachIndexed { i,q ->
+                        values[q.t]?.let { v ->
+                            val point=Offset(x(q),y(v))
+                            drawCircle(palette[j],2f,point)
+                            if(i>0) points[i-1].let { prev -> values[prev.t]?.let {
+                                drawLine(palette[j],Offset(x(prev),y(it)),point,2f)
+                            } }
+                        }
+                    }
+                }
                 drawLine(colors.primary,Offset(x(p),0f),Offset(x(p),size.height),2f)
                 drawCircle(colors.primary,4.dp.toPx(),Offset(x(p),y(if(delta) p.delta else p.predicted)))
             }
@@ -200,6 +271,9 @@ private fun Chart(rank:Rank,zone:ZoneId) {
         if(list.size>1) Slider(index.toFloat(),{index=it.roundToInt()},valueRange=0f..list.lastIndex.toFloat())
         val p=list[index]
         Text("${p.t.local(zone)} · Δ ${p.delta.fmt()} $unit\nПрогноз ${p.predicted.fmt()} · факт ${p.actual.fmt()}")
+        if(!delta) extra.entries.forEachIndexed { j,(label,values) ->
+            Text("● $label: ${values[p.t]?.fmt() ?: "—"} $unit",color=palette[j])
+        }
     }
     if(full) Dialog({full=false},properties=DialogProperties(usePlatformDefaultWidth=false)) {
         Surface(Modifier.fillMaxSize()) {

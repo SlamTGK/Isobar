@@ -126,8 +126,10 @@ internal fun origin(base:ForecastModel,personal:PersonalResult?,slot:Slot?,mode:
     val reasons=if(current) personal.currentReasons else personal.reasons[start]
     val explain=if(mode>0 && !slot.day) factors.mapNotNull { f ->
         val reason=if(!current && f==Field.RAIN) personal.reasons[start+3600]?.get(f) else reasons?.get(f)
-        reason?.let { "${f.label}: $it" }
-    }.joinToString("\n") else ""
+        reason?.let { it to f.label }
+    }.groupBy({it.first},{it.second}).entries.joinToString("\n") { (reason,labels) ->
+        if(labels.size==factors.size) reason else "${labels.joinToString()}: $reason"
+    } else ""
     if(!applied && !extended && explain.isEmpty()) return normal()
     val title=if(applied) {
         if(mode==3) "Умный прогноз · по истории города." else if(personal.mixed) "Подбор по показателям для этого города." else "Выбор по точности температуры в этом городе."
@@ -184,11 +186,11 @@ internal fun PersonalPanel(model:ScreenModel,rows:List<Point>,selected:String?,z
     if(mode>0) {
         Text("✓ Автоматический подбор включён. Настройки сохранены.",color=MaterialTheme.colorScheme.primary)
         Text("До 15 суток · загружаются все включённые модели. Без лидера, для уведомлений и виджетов — ${model.selectedModel.label}.",fontSize=13.sp)
-        if(selected=="#") {
+        if(selected=="#" || selected=="+") {
             Toggle("Поправка по термометру (до ±3 °C)",adjust) {
                 adjust=it;db.options.edit().putBoolean("adjust:$key",it).apply();model.personalRevision++
             }
-            AccuracyHelp("Как действует поправка?","Из температуры вычитаем медиану прошлых отклонений от вашего термометра. Чем меньше дней, тем слабее поправка. На вкладке «Польза» можно сравнить вариант до и после коррекции.")
+            AccuracyHelp("Как действует поправка?","В совместном режиме сравниваем термометр со станцией (±15 минут, 30 пар за 7 дат), в личном — с моделью. Поправку применяем к подобранной температуре. Чем меньше дней, тем слабее поправка.")
         }
     }
     if(model.selectedModel!=ForecastModel.AUTO) Text("Часы без температуры на графиках дополняет Open-Meteo, если данные доступны.",fontSize=13.sp)
@@ -225,13 +227,13 @@ internal fun PersonalPanel(model:ScreenModel,rows:List<Point>,selected:String?,z
             val base=fresh[primary]?.forecast ?: return@withContext null
             val extended=extendForecast(base,fresh[ForecastModel.AUTO]?.forecast)
             val engine=ForecastEngine(extended,primary,fresh,rows,activeSource(rows,selected.orEmpty(),now),
-                now,adjust && selected=="#",db.days(city)) { term -> db.read(city,db.days(city),term,onlyLead=true) }
+                now,adjust && (selected=="#" || selected=="+"),db.days(city)) { term -> db.read(city,db.days(city),term,onlyLead=true) }
             val w=if(lead==0) base.now else extended.forecast.byTime[target.toEpochSecond()] ?: return@withContext null
             if(engine.issue.isEmpty()) engine.frame(w).pick(if(mode==0) 2 else mode) else null
         }
     }
     if(mode==0) Text("Для примера показан комбинированный режим.",fontSize=13.sp)
-    if(best==null) Text("Нет свежих данных для сравнения на этот срок.")
+    if(best==null) Text(result?.problem?.ifBlank { null } ?: "Пока нет расчёта для этого срока.")
     best?.reasons?.forEach { (f,s) ->
         Text("${f.label}: $s",fontSize=14.sp)
     }
