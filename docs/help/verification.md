@@ -1,4 +1,4 @@
-# Точность и подбор · 1.4-dev
+# Точность и подбор · 1.4
 
 [Справка](README.md) · [Официальный выпуск 1.3](https://github.com/SlamTGK/Isobar/blob/v1.3/docs/help/personal.md)
 
