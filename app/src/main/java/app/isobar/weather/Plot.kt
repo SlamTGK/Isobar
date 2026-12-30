@@ -116,7 +116,7 @@ fun Options.plotRows(metric: Metric) = order.filter {
 internal fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Metric, ink: Color, faint: Color,
          accent: Color, compact: Boolean, overlay: List<Slot?>, overlayColor: Color,
          refresh: (() -> Unit)?, features:Features, small:Boolean=false,
-         band:List<Band> = emptyList(),sources:List<String> = emptyList(),
+         band:List<Band> = emptyList(),sources:List<ThermalSource> = emptyList(),
          zoom:((Int)->Unit)?=null,choose: (Int) -> Unit) {
     if (slots.isEmpty()) return
     val rows = if(small) emptyList() else options.plotRows(metric)
@@ -136,12 +136,13 @@ internal fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Me
     val ranges=if(temperature) band else emptyList()
     val numbers=remember(values,extra,feels,ranges) { (values+extra+feels).flatMap { listOfNotNull(it.first,it.second) }+
         ranges.flatMap { listOfNotNull(it.main?.low,it.main?.high,it.night?.low,it.night?.high) } }
+    val light=remember(slots) { slots.map { it.lightSections() } }
+    val shortHours=slots.none { it.day } && slots.sumOf { it.span }<=24
     val ticks=remember(slots) {
-        val longPeriod=slots.none { it.day } && slots.sumOf { it.span }>24
         slots.map { slot ->
             val w=slot.w
             if(slot.day) w.format("EE").uppercase(ru) to w.format("d")
-            else w.format("HH") to w.format(if(longPeriod) "d.MM" else ":mm")
+            else (if(shortHours) "" else if(slots.any { it.day }) "ч" else w.format("d.MM")) to slot.hourTick()
         }
     }
     val nextChoose by rememberUpdatedState(choose)
@@ -149,7 +150,8 @@ internal fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Me
     val reduction = if(small) (if(metric in features.tall) 70 else 114) else
         (if (compact) 85 else if (bars) 63 else 38) - style.height
     val rowHeight = if(compact || bars) 30 else 33
-    Canvas(Modifier.fillMaxWidth().height((275 - reduction + rows.size*rowHeight + if (rain) 60 else 0).dp)
+    val axisSaving=if(shortHours) 12 else 0
+    Canvas(Modifier.fillMaxWidth().height((275 - reduction - axisSaving + rows.size*rowHeight + if (rain) 60 else 0).dp)
         .verticalSwipe(refresh).pointerInput(n) {
             awaitEachGesture {
                 val down = awaitFirstDown()
@@ -208,9 +210,9 @@ internal fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Me
         val clear=Feature.CLEAR in features
         val line = faint.copy(alpha=if(clear) .09f else .16f)
         if(Feature.NIGHT in features) slots.forEachIndexed { i,s ->
-            if(!s.day) repeat(s.span) { h ->
-                if(s.w.copy(time=s.w.time.plusHours(h.toLong())).isNight())
-                    drawRect(Color(0xff5268ba).copy(alpha=.18f),Offset((i+h.toFloat()/s.span)*cell,0f),Size(cell/s.span,size.height))
+            light[i].forEach { section ->
+                if(!section.daylight) drawRect(Color(0xff5268ba).copy(alpha=if(s.day) .09f else .18f),
+                    Offset((i+section.start)*cell,0f),Size((section.end-section.start)*cell,size.height))
             }
         }
         if(options.on(11)) slots.forEachIndexed { i,s ->
@@ -420,30 +422,22 @@ internal fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Me
                 }
             }
             if(!small && Feature.SUN_ROW in features) {
-                val sun=w.sun
-                val rise=sun?.rise
-                val set=sun?.set
-                if(rise!=null && set!=null) {
-                    val yy=size.height-50*d
-                    drawLine(faint.copy(alpha=.26f),Offset(i*cell,yy),Offset((i+1)*cell,yy),4*d)
-                    val start=if(slot.day) 0 else w.time.toLocalTime().toSecondOfDay()
-                    val span=if(slot.day) 86400 else slot.span*3600
-                    fun pos(t:Int)=Offset(cell*(i+((t-start).toFloat()/span).coerceIn(0f,1f)),yy)
-                    val l=pos(rise.toSecondOfDay())
-                    val r=pos(set.toSecondOfDay())
-                    if(l.x<r.x) drawLine(Color(0xffefac36),l,r,4*d)
+                light[i].forEach { section ->
+                    val yy=size.height-(50-axisSaving)*d
+                    drawLine(if(section.daylight) Color(0xffefac36) else faint.copy(alpha=.26f),
+                        Offset(cell*(i+section.start),yy),Offset(cell*(i+section.end),yy),4*d)
                 }
             }
             if(temperature && sources.isNotEmpty()) {
-                val key=sources[i].replace(Regex(" [0-9]+%"),"")
+                val key=sources[i].key
                 val hue=Color.hsv((key.hashCode() and 0xffff)%360f,.62f,if(dark) .96f else .68f)
-                if(key!="—") drawLine(hue,Offset(i*cell+d,size.height-3*d),Offset((i+1)*cell-d,size.height-3*d),4*d)
+                if(key.isNotEmpty()) drawLine(hue.copy(alpha=.8f),Offset(i*cell+d,size.height-3*d),Offset((i+1)*cell-d,size.height-3*d),3*d)
             }
             val weekend = w.time.dayOfWeek.value >= 6
-            text(ticks[i].first,x,size.height-34*d,
+            if(!shortHours) text(ticks[i].first,x,size.height-34*d,
                 if (active) accent else if (slot.day && weekend) Color(0xffe69361) else faint,12f)
             text(ticks[i].second,
-                x,size.height-15*d,color,if(slot.day) 15f else 11f)
+                x,size.height-(if(shortHours) 20 else 15)*d,color,15f)
         }
     }
 }

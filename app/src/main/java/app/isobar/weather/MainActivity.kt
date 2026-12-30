@@ -356,9 +356,51 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                                 remember(points) { slots.map { it.withVariation(points) } }
                             } else slots
                             val focus=index.takeIf { it>=0 } ?: 0
-                            if(Feature.SUN_ROW in f) slots.getOrNull(focus)?.w?.sun?.let {
-                                Text("☀ ${it.rise ?: "—"} – ${it.set ?: "—"} · "+(it.minutes?.let { n -> "${n/60} ч ${n%60} мин" } ?: "—"),
-                                    Modifier.padding(horizontal=9.dp),fontSize=13.sp)
+                            val sun=slots.getOrNull(focus)?.w?.sun?.takeIf { Feature.SUN_ROW in f }
+                            if(sun!=null || sources.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(horizontal=9.dp),
+                                verticalAlignment=Alignment.CenterVertically) {
+                                if(sun!=null) {
+                                    val clock=DateTimeFormatter.ofPattern("HH:mm")
+                                    Text("☀ ${sun.rise?.format(clock) ?: "—"}–${sun.set?.format(clock) ?: "—"} · "+
+                                        (sun.minutes?.let { n -> "${n/60} ч ${n%60} мин" } ?: "—"),
+                                        Modifier.weight(1f),fontSize=13.sp)
+                                }
+                                if(sources.isNotEmpty()) {
+                                    val mix=sources[focus]
+                                    var open by remember { mutableStateOf(false) }
+                                    TextButton({open=true},contentPadding=PaddingValues(horizontal=4.dp)) {
+                                        Text((if(sun==null) "Температура · " else "")+mix.models.sourceTitle()+" ▾",fontSize=13.sp)
+                                    }
+                                    if(open) {
+                                        val slot=slots[focus]
+                                        val info=origin(base,personal,slot,personalMode)
+                                        AlertDialog({open=false},title={Text("Источники температуры",fontSize=19.sp)},
+                                            text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                                                Text(slot.w.format(if(slot.day) "d MMMM" else "d MMMM · HH:mm")+" · "+info.fullMode)
+                                                Row {
+                                                    Text("Модель",Modifier.weight(1.6f),color=colors.primary)
+                                                    Text(if(slot.day) "День" else "Вес",Modifier.weight(1f),color=colors.primary)
+                                                    if(slot.day) Text("Ночь",Modifier.weight(1f),color=colors.primary)
+                                                }
+                                                HorizontalDivider()
+                                                mix.models.forEach { m ->
+                                                    Row {
+                                                        Text(m.label,Modifier.weight(1.6f))
+                                                        Text(mix.percent(m),Modifier.weight(1f))
+                                                        if(slot.day) Text(mix.percent(m,true),Modifier.weight(1f))
+                                                    }
+                                                }
+                                                if(mix.models.isEmpty()) Text("Нет данных")
+                                                else Text("Вес в расчёте температуры, округлён до целого процента.",fontSize=12.sp)
+                                                var more by remember { mutableStateOf(false) }
+                                                if(info.details.isNotBlank() || info.context.isNotBlank()) {
+                                                    TextButton({more=!more}) { Text(if(more) "Свернуть" else "Подробнее о подборе") }
+                                                    if(more) Text((info.details+"\n"+info.context).trim())
+                                                }
+                                            }},
+                                            confirmButton={TextButton({open=false}) { Text("Закрыть") }})
+                                    }
+                                }
                             }
                             if(wide) Row(verticalAlignment=Alignment.CenterVertically) {
                                 Text("${current.w.format("dd.MM HH:mm")}  ·  ${units.reading(metric,current)}",
@@ -378,11 +420,6 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                                     val b=band[focus]
                                     Text("Модели · "+listOfNotNull(b.main?.label(),b.night?.let { "ночь ${it.label()}" })
                                         .joinToString(" · ").ifEmpty { "нужно два прогноза" },Modifier.padding(horizontal=9.dp),fontSize=13.sp)
-                                }
-                                if(m==Metric.TEMP && sources.isNotEmpty()) Row(verticalAlignment=Alignment.CenterVertically) {
-                                    Text("Температура · ${sources[focus]}",Modifier.weight(1f).padding(start=9.dp),fontSize=13.sp)
-                                    val info=origin(base,personal,slots[focus],personalMode)
-                                    Explain("Источники прогноза",info.details.ifBlank { "Основная модель: ${base.label}" }+"\n"+info.context)
                                 }
                                 if(m==Metric.CHANGE && revised.isNotEmpty()) Text("${base.label} · наибольший разброс версий за один час: ${units.reading(m,revised[focus])}",
                                     Modifier.padding(horizontal=9.dp),fontSize=13.sp)
@@ -592,8 +629,8 @@ internal fun Summary(slot: Slot, index: Int, data: Forecast, count: Int, expande
             Canvas(Modifier.size(76.dp)) { symbol(w,center,size.width,slot.day,icons,accent) }
         }
         val rain = units.rainText(w.mm)
-        val chance = w.chance?.let { if(slot.span>1) " · макс. за час $it%" else " · $it%" }.orEmpty()
-        Text("${w.direction.arrow()} ${units.windText(w.speed)}    Влажн. ${w.humidity.number()}%    $rain$chance",
+        val chance = w.chance?.let { if(slot.span>1) " · макс. $it%" else " · $it%" }.orEmpty()
+        Text("${w.direction.arrow()} ${units.windText(w.speed)}   Влажн. ${w.humidity.number()}%   $rain$chance",
             Modifier.padding(vertical=7.dp),fontSize=14.sp,color=colors.onSurface)
         if (expanded) {
             if(now) {

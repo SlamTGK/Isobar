@@ -2,9 +2,40 @@ package app.isobar.weather
 
 import org.junit.Assert.*
 import org.junit.Test
+import java.time.LocalTime
+import java.time.ZonedDateTime
 
 class PlotLayersTest {
     private val f=demo()
+
+    @Test fun lightUsesTickCentreAndExactMinutes() {
+        val w=f.now.copy(time=ZonedDateTime.parse("2026-12-31T16:00:00Z"),
+            sun=Daylight(LocalTime.of(9,0),LocalTime.of(16,36),456))
+        val s=Slot(w,span=2)
+        val sections=s.lightSections()
+        assertEquals(2,sections.size)
+        assertEquals(LightSection(0f,.8f,true),sections.first())
+        assertEquals(LightSection(.8f,1f,false),sections.last())
+        assertEquals(.375f,s.copy(day=true).lightSections().first().end,0.00001f)
+        assertEquals("16",s.hourTick())
+        assertEquals("16:15",Slot(w.copy(time=w.time.withMinute(15))).hourTick())
+    }
+
+    @Test fun daylightCanCrossMidnightOrBeMissing() {
+        val w=f.now.copy(time=ZonedDateTime.parse("2026-12-31T00:00:00Z"),
+            sun=Daylight(LocalTime.of(21,0),LocalTime.of(3,0),360))
+        assertEquals(listOf(LightSection(0f,1f,true)),Slot(w,span=4).lightSections())
+        assertEquals(listOf(LightSection(0f,1f,false)),Slot(w.copy(sun=Daylight(null,null,0))).lightSections())
+        assertTrue(Slot(w.copy(sun=null)).lightSections().isEmpty())
+    }
+
+    @Test fun modelSummaryIgnoresOrderingAndWeights() {
+        val source=ThermalSource(mapOf(ForecastModel.MET to .4,ForecastModel.ICON to .6),
+            mapOf(ForecastModel.ICON to .75,ForecastModel.MET to .25))
+        assertEquals("2 модели",source.models.sourceTitle())
+        assertEquals("75%",source.percent(ForecastModel.ICON,true))
+        assertEquals("Нет данных",ThermalSource(emptyMap()).models.sourceTitle())
+    }
 
     @Test fun snowSumRequiresCompleteIntervalButMixedTypeUsesPeakHour() {
         val line=f.copy(hours=f.hours.map { it.copy(mm=1.0,snowfall=.4,liquid=.2) })
@@ -39,8 +70,8 @@ class PlotLayersTest {
         val base=ForecastModel.GFS
         val advice=Advice(base,40,0.0,false,mapOf(base to .6,ForecastModel.ICON to .4))
         val result=PersonalResult(f,mapOf(Field.TEMP to advice),emptyMap(),true,setOf(f.now.time.toEpochSecond()))
-        assertEquals("GFS 60% + ICON 40%",Slot(f.now).thermalSource(base,result))
-        assertEquals(ForecastModel.AUTO.label,Slot(f.now.copy()).thermalSource(base,result))
+        assertEquals("60%",Slot(f.now).thermalSource(base,result).percent(base))
+        assertEquals(ForecastModel.AUTO.label,Slot(f.now.copy()).thermalSource(base,result).models.sourceTitle())
     }
 
     @Test fun newLayersAreOptInAndRoundTrip() {

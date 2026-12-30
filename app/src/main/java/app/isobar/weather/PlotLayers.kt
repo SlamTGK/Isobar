@@ -1,6 +1,60 @@
 package app.isobar.weather
 
 import kotlin.math.roundToInt
+import java.time.LocalTime
+
+internal data class LightSection(val start:Float,val end:Float,val daylight:Boolean)
+
+// In hourly mode the tick is at the centre of the column. A daily column spans midnight to midnight.
+internal fun Slot.lightSections():List<LightSection> {
+    val sun=w.sun ?: return emptyList()
+    val rise=sun.rise
+    val set=sun.set
+    if(sun.minutes==0 || sun.minutes==1440) return listOf(LightSection(0f,1f,sun.minutes==1440))
+    if(rise==null || set==null || rise==set) return emptyList()
+    val date=w.time.toLocalDate()
+    val zone=w.time.zone
+    val start=if(day) date.atStartOfDay(zone) else w.time.minusSeconds(span*1800L)
+    val end=if(day) date.plusDays(1).atStartOfDay(zone) else w.time.plusSeconds(span*1800L)
+    val seconds=end.toEpochSecond()-start.toEpochSecond()
+    val events=buildList {
+        for(delta in -1L..1L) {
+            fun event(clock:LocalTime,light:Boolean) {
+                val t=date.plusDays(delta).atTime(clock).atZone(zone).toEpochSecond()
+                add((t-start.toEpochSecond()) to light)
+            }
+            event(rise,true)
+            event(set,false)
+        }
+    }.sortedBy { it.first }
+    return buildList {
+        var left=0f
+        var light=false
+        for((offset,next) in events) {
+            val right=(offset.toFloat()/seconds).coerceIn(0f,1f)
+            if(right>left) add(LightSection(left,right,light))
+            light=next
+            left=right
+        }
+        if(left<1f) add(LightSection(left,1f,light))
+    }
+}
+
+internal fun Slot.hourTick()=w.format(if(w.time.minute==0) "HH" else "HH:mm")
+
+internal data class ThermalSource(val main:Map<ForecastModel,Double>,val night:Map<ForecastModel,Double>?=null) {
+    val models=ForecastModel.entries.filter { it in main || night?.containsKey(it)==true }
+    val key=models.joinToString { it.name }
+    fun percent(model:ForecastModel,atNight:Boolean=false)=
+        (if(atNight) night else main)?.get(model)?.let { "${(it*100).roundToInt()}%" } ?: "—"
+}
+
+internal fun List<ForecastModel>.sourceTitle()=when(size) {
+    0 -> "Нет данных"
+    1 -> first().label
+    in 2..4 -> "$size модели"
+    else -> "$size моделей"
+}
 
 internal fun List<Point>.revisionRanges()=filter { it.temp!=null && it.issued<=it.t }
     .groupBy { it.t }.mapNotNull { (t,points) ->
@@ -30,23 +84,21 @@ internal fun List<Slot>.corridor(reports:List<Forecast>,now:Weather,hourly:Boole
     }
 }
 
-internal fun Slot.thermalSource(base:ForecastModel,result:PersonalResult?):String {
-    fun label(sample:Weather?):String {
-        if(sample?.temp==null) return "—"
+internal fun Slot.thermalSource(base:ForecastModel,result:PersonalResult?):ThermalSource {
+    fun weights(sample:Weather?):Map<ForecastModel,Double> {
+        if(sample?.temp==null) return emptyMap()
         val t=sample.time.toEpochSecond()
         val current=sample===result?.forecast?.now
         val advice=(if(current) result?.current else result?.hours?.get(t))?.get(Field.TEMP)
-        return advice?.contributors?.entries?.joinToString(" + ") {
-            it.key.label+if(advice.contributors.size>1) " ${(it.value*100).roundToInt()}%" else ""
-        } ?: if(!current && result!=null && t in result.filled) ForecastModel.AUTO.label else base.label
+        val fallback=if(!current && result!=null && t in result.filled) ForecastModel.AUTO else base
+        return advice?.contributors ?: mapOf(fallback to 1.0)
     }
-    if(!day || result==null) return label(w)
+    if(!day) return ThermalSource(weights(w))
+    if(result==null) return ThermalSource(weights(w),weights(w.copy(temp=night)))
     val date=w.time.toLocalDate()
     val today=result.forecast.byDate[date].orEmpty()
     val next=result.forecast.byDate[date.plusDays(1)].orEmpty()
     val high=today.firstOrNull { it.time.hour in 6..17 && it.temp==w.temp }
     val low=(today.filter { it.time.hour>=18 }+next.filter { it.time.hour<6 }).firstOrNull { it.temp==night }
-    val a=label(high)
-    val b=label(low)
-    return if(a==b) a else "день: $a · ночь: $b"
+    return ThermalSource(weights(high),weights(low))
 }
