@@ -38,13 +38,17 @@ internal fun CompareDialog(model: ScreenModel,current: Slot?,hourly: Boolean,mod
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 Text("${model.city.name} · $title",color=colors.primary)
                 Column {
-                    Text("Режим: ${provider.fullMode}",fontWeight=FontWeight.SemiBold)
+                    Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+                        Text("Режим: ${provider.fullMode}",Modifier.weight(1f),fontWeight=FontWeight.SemiBold)
+                        Explain(provider.fullMode,modeHelp.getOrElse(provider.mode) { modeHelp.first() })
+                    }
                     Text("Используется: ${provider.name}",color=colors.primary)
                     Text("Основная модель: ${model.selectedModel.label}")
                 }
                 if(model.comparing && provider.mode!=0) Text("Проверяем доступные модели…",fontSize=13.sp)
                 else if(provider.details.isNotEmpty()) Text(provider.details,fontSize=13.sp,lineHeight=18.sp,color=colors.onSurfaceVariant)
                 if(model.comparing) LinearProgressIndicator(Modifier.fillMaxWidth())
+                else if(provider.context.isNotEmpty()) AccuracyHelp("Какие данные вошли в расчёт?",provider.context)
                 if(Feature.ACCURACY in Features.decode(model.prefs.getString("features",null))) AccuracyPanel(model,units,result)
                 Text("Нажмите на модель для подробностей",fontSize=12.sp,lineHeight=16.sp,color=colors.onSurfaceVariant)
                 model.availableModels().forEach { option ->

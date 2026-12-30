@@ -22,23 +22,29 @@ private val phenomena=listOf("Туман","Гроза","Ветер ≥15 м/с",
 private fun Point.label()=listOfNotNull(temp?.let { "$it °C" },sky?.let { skies[it] },rain?.let { rains[it] },
     strength?.let { levels[it-1] },wind?.let { "$it м/с" },flags?.let { f ->
         phenomena.filterIndexed { i,_ -> f and (1 shl i)!=0 }.joinToString().ifEmpty { "Без явлений" }
-    }).joinToString(" · ")
+    },gust?.let { "Порывы $it м/с" },if(fullHour) "Осадки за завершённый час" else null,
+    mm?.let { "$it мм" },if(suggested!=0) "По подсказке" else null).joinToString(" · ")
 
 internal fun Point.validNote(now:Long)=id=="#" && t in 1..now && lead==0 &&
     (temp==null || temp in -100.0..70.0) && (sky==null || sky in skies.indices) &&
     (rain==null || rain in rains.indices) && (strength==null || (strength in 1..3 && (rain ?: 0)>0)) &&
     (wind==null || wind in 0.0..150.0) && (flags==null || flags in 0..15) &&
-    chance==null && km==null && listOfNotNull(temp,sky,rain,wind,flags).isNotEmpty()
+    (gust==null || gust in 0.0..150.0) && suggested in 0..3 &&
+    (!fullHour || rain!=null && suggested and 2==0) &&
+    (mm==null || fullHour && mm in 0.0..2000.0 && (mm>0)==(rain!=0)) &&
+    chance==null && km==null && listOfNotNull(temp,sky,rain,wind,flags,gust).isNotEmpty()
 
 @Composable
 internal fun Diary(model:ScreenModel,db:Journal,city:City,rows:List<Point>,zone:ZoneId,models:List<ForecastModel>,seed:Weather?,reload:()->Unit) {
     val resolver=LocalContext.current.contentResolver
     val scope=rememberCoroutineScope()
-    val notes=remember(rows) { rows.filter { it.id=="#" }.asReversed() }
     var edit by remember { mutableStateOf<Point?>(null) }
     var remove by remember { mutableStateOf<Point?>(null) }
     var message by remember { mutableStateOf("") }
     var limit by remember { mutableIntStateOf(10) }
+    val notes by produceState<List<Point>>(emptyList(),city,limit,db.revision.intValue) {
+        value=withContext(Dispatchers.IO) { db.read(city,notes=limit+1) }
+    }
     var preview by remember { mutableStateOf<List<Point>?>(null) }
     fun runIO(action:()->String) {
         scope.launch {
@@ -50,8 +56,8 @@ internal fun Diary(model:ScreenModel,db:Journal,city:City,rows:List<Point>,zone:
     val save=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if(uri!=null) runIO {
             val list=JSONArray()
-            notes.forEach { list.put("${it.t}|${it.encode()}") }
-            val bytes=JSONObject().put("isobarDiary",1).put("city",city.key).put("notes",list).toString().toByteArray()
+            db.read(city,notes=-1).forEach { list.put("${it.t}|${it.encode()}") }
+            val bytes=JSONObject().put("isobarDiary",2).put("city",city.key).put("notes",list).toString().toByteArray()
             require(bytes.size<=4194304)
             requireNotNull(resolver.openOutputStream(uri,"wt")).use { it.write(bytes) }
             "Дневник сохранён"
@@ -72,14 +78,13 @@ internal fun Diary(model:ScreenModel,db:Journal,city:City,rows:List<Point>,zone:
                     }
                     require(n<bytes.size)
                     val json=JSONObject(String(bytes,0,n,Charsets.UTF_8))
-                    require(json.getInt("isobarDiary")==1 && json.getString("city")==city.key)
+                    require(json.getInt("isobarDiary") in 1..2 && json.getString("city")==city.key)
                     val list=json.getJSONArray("notes")
                     List(list.length()) { i ->
                         val s=list.getString(i)
                         val t=s.substringBefore('|').toLong()
                         val v=s.substringAfter('|')
-                        require(v.count { it=='|' }==7)
-                        Point.decode("#",t,0,t,v).also { require(it.validNote(epoch())) }
+                        Point.decode("#",t,0,epoch(),v).also { require(it.validNote(epoch())) }
                     }
                 }.getOrNull()
             }
@@ -89,17 +94,38 @@ internal fun Diary(model:ScreenModel,db:Journal,city:City,rows:List<Point>,zone:
     var initial by remember { mutableStateOf(seed?.point(model.selectedModel,0,epoch())) }
     Text(edit?.let { "Правка · ${it.t.local(zone)}" } ?: if(initial!=null) "Проверьте небо и осадки. Температуру укажите только по термометру." else "Что сейчас за окном? Отметьте только известное.")
     key(edit) {
-        var note by remember { mutableStateOf(edit ?: Point("#",epoch(),sky=initial?.sky,rain=initial?.rain)) }
+        var note by remember { mutableStateOf(edit ?: Point("#",epoch(),sky=initial?.sky,rain=initial?.rain,
+            suggested=(if(initial?.sky!=null) 1 else 0)+(if(initial?.rain!=null) 2 else 0))) }
         var temp by remember { mutableStateOf(note.temp?.toString().orEmpty()) }
         var wind by remember { mutableStateOf(note.wind?.toString().orEmpty()) }
+        var gust by remember { mutableStateOf(note.gust?.toString().orEmpty()) }
+        var amount by remember { mutableStateOf(note.mm?.toString().orEmpty()) }
+        if(note.suggested!=0) Text("Подсказанные небо и осадки останутся в дневнике. Для независимой проверки укажите их вручную.",fontSize=13.sp)
         Text("Облачность")
-        WeatherChoices(model.data?.now,skies,listOf(0,1,2,3),note.sky) { note=note.copy(sky=it) }
-        Text("Осадки")
-        WeatherChoices(model.data?.now,rains,listOf(null,51,63,73,85,67,99,80),note.rain) { note=note.copy(rain=it,strength=null) }
+        WeatherChoices(model.data?.now,skies,listOf(0,1,2,3),note.sky) { note=note.copy(sky=it,suggested=note.suggested and 2) }
+        Row(verticalAlignment=Alignment.CenterVertically) {
+            Text("Осадки")
+            Explain("Как отметить осадки","Если сейчас сухо, выберите «Нет осадков». Если вы наблюдали весь прошлый час, включите пункт под значками. Например, в 14:20 это интервал 13:00–14:00. Количество в мм нужно только для проверки суммы и вероятности. Оставьте его пустым, если осадкомера нет.")
+        }
+        WeatherChoices(model.data?.now,rains,listOf(null,51,63,73,85,67,99,80),note.rain) {
+            note=note.copy(rain=it,strength=null,suggested=note.suggested and 1,fullHour=it!=null && note.fullHour)
+            amount=""
+        }
+        if(note.rain!=null && note.suggested and 2==0) {
+            Toggle("Осадки за весь прошедший час",note.fullHour) {
+                note=note.copy(fullHour=it)
+                amount=""
+            }
+            if(note.fullHour) {
+                val end=note.t/3600*3600
+                Text("${(end-3600).local(zone)} — ${end.local(zone)} · только осадки. Количество укажите по осадкомеру.",fontSize=13.sp)
+                OutlinedTextField(amount,{amount=it},label={Text("Измерено, мм · необязательно")},singleLine=true)
+            } else Text("Отметка «Сейчас» не подтверждает сухую погоду за весь час.",fontSize=13.sp)
+        }
         if((note.rain ?: 0)>0) Strip(levels,(note.strength ?: 0)-1) {
             note=note.copy(strength=(it+1).takeUnless { i -> i==note.strength })
         }
-        var more by remember { mutableStateOf(note.flags!=null || note.wind!=null) }
+        var more by remember { mutableStateOf(note.flags!=null || note.wind!=null || note.gust!=null) }
         TextButton({more=!more}) {Text("Ветер и другие явления "+if(more) "▴" else "▾")}
         if(more) {
         Text("Явления · выберите все наблюдаемые")
@@ -116,6 +142,7 @@ internal fun Diary(model:ScreenModel,db:Journal,city:City,rows:List<Point>,zone:
             }
         }
         OutlinedTextField(wind,{wind=it},label={Text("Ветер м/с")},singleLine=true)
+        OutlinedTextField(gust,{gust=it},label={Text("Порывы м/с")},singleLine=true)
         }
         Row(verticalAlignment=Alignment.CenterVertically) {
             fun shift(by:Double) {
@@ -125,15 +152,21 @@ internal fun Diary(model:ScreenModel,db:Journal,city:City,rows:List<Point>,zone:
             OutlinedTextField(temp,{temp=it},Modifier.weight(1f),label={Text("Термометр °C")},singleLine=true)
             TextButton({shift(.5)}) {Text("+",fontSize=22.sp)}
         }
-        val input=note.copy(temp=temp.replace(',','.').toDoubleOrNull(),wind=wind.replace(',','.').toDoubleOrNull())
+        val input=note.copy(temp=temp.replace(',','.').toDoubleOrNull(),wind=wind.replace(',','.').toDoubleOrNull(),
+            mm=amount.replace(',','.').toDoubleOrNull(),gust=gust.replace(',','.').toDoubleOrNull())
+        if(amount.isNotBlank() && (input.mm==null || input.mm !in 0.0..2000.0 || (input.mm>0)!=(input.rain!=0))) {
+            Text(if(input.rain==0) "Для сухого часа укажите 0 мм или оставьте поле пустым."
+                else "Укажите количество больше 0 мм или оставьте поле пустым.",color=MaterialTheme.colorScheme.error)
+        }
         Row {
             Button({
-                val t=edit?.t ?: epoch()
-                val p=input.copy(t=t,issued=t)
+                val t=edit?.t ?: if(input.fullHour) note.t else epoch()
+                val p=input.copy(t=t,issued=epoch())
                 val reports=model.reports
                 runIO {
                     db.write(city,listOf(p),true)
                     val checks=listOf(Field.SKY,Field.RAIN,Field.TYPE,Field.TEMP,Field.WIND).filter { p.value(it)!=null &&
+                        !(it.precip && (p.fullHour || p.suggested and 2!=0) || it==Field.SKY && p.suggested and 1!=0) &&
                         (it!=Field.TYPE || p.rain in 1..6) }
                     val matches=models.mapNotNull { m ->
                         val r=reports[m]?.takeIf { it.stamp/1000 in t-1800..t } ?: return@mapNotNull null
@@ -148,13 +181,14 @@ internal fun Diary(model:ScreenModel,db:Journal,city:City,rows:List<Point>,zone:
                         "\n${if(it.key) "Совпало" else "Есть расхождения"}: ${it.value.joinToString()}"
                     }
                 }
-                note=Point("#",epoch());temp="";wind="";edit=null;initial=null
-            },enabled=input.validNote(epoch()) && (temp.isBlank() || input.temp!=null) && (wind.isBlank() || input.wind!=null)) { Text("Сохранить") }
+                note=Point("#",epoch());temp="";wind="";gust="";amount="";edit=null;initial=null
+            },enabled=input.validNote(epoch()) && (temp.isBlank() || input.temp!=null) && (wind.isBlank() || input.wind!=null) &&
+                (gust.isBlank() || input.gust!=null) && (amount.isBlank() || input.mm!=null)) { Text("Сохранить") }
             if(edit!=null) TextButton({edit=null}) {Text("Отмена")}
         }
     }
     if(message.isNotEmpty()) Text(message,color=MaterialTheme.colorScheme.primary)
-    Text("Мои наблюдения · ${notes.size}")
+    Text("Мои наблюдения · ${rows.count { it.id=="#" }} за выбранный период")
     Text("Файл JSON содержит координаты и отметки этого города.",fontSize=13.sp)
     Row {
         TextButton({save.launch("Isobar-diary.json")},enabled=notes.isNotEmpty()) {Text("Экспорт")}

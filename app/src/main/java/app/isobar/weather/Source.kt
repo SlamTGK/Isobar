@@ -90,7 +90,7 @@ object OpenMeteo : WeatherSource {
         val connection = URL(url).openConnection() as HttpURLConnection
         connection.connectTimeout = 8000
         connection.readTimeout = 12000
-        connection.setRequestProperty("User-Agent","IsobarAndroid/1.3 (+https://github.com/SlamTGK/Isobar)")
+        connection.setRequestProperty("User-Agent","IsobarAndroid/1.4-dev (+https://github.com/SlamTGK/Isobar)")
         return try { connection.inputStream.bufferedReader().use { it.readText() } }
         finally { connection.disconnect() }
     }
@@ -236,7 +236,7 @@ class ScreenModel(app: Application) : AndroidViewModel(app) {
             val available=availableModels()
             val cache=reports
             viewModelScope.launch(Dispatchers.IO) {
-                try { journal.update(place,available,cache) }
+                try { journal.update(place,available,cache,mode,true) }
                 catch(e:CancellationException) { throw e } catch(_:Exception) { /* retry on next refresh */ }
             }
         }
@@ -301,7 +301,8 @@ class ScreenModel(app: Application) : AndroidViewModel(app) {
                 coroutineScope {
                     availableModels().forEach { mode ->
                         launch load@{
-                            val saved=cached(if(mode==selectedModel) "" else mode.suffix(place),reports[mode])
+                            val best=listOfNotNull(reports[mode],Journal.get(getApplication()).cached(place,mode)).maxByOrNull { it.stamp }
+                            val saved=cached(if(mode==selectedModel) "" else mode.suffix(place),best)
                             if(saved!=null && saved.stamp>(reports[mode]?.stamp ?: 0)) {
                                 if(mode==selectedModel) display(place,saved,mode)
                                 else reports=reports+(mode to saved)

@@ -28,6 +28,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        restoreAccuracySchedule()
         setContent { WeatherScreen(model,intent.getBooleanExtra("warnings",false)) }
     }
     override fun onResume() {
@@ -526,7 +527,7 @@ fun Summary(slot: Slot, index: Int, data: Forecast, count: Int, expanded: Boolea
             Canvas(Modifier.size(76.dp)) { symbol(w,center,size.width,slot.day,icons,accent) }
         }
         val rain = units.rainText(w.mm)
-        val chance = w.chance?.let { " · до $it%" }.orEmpty()
+        val chance = w.chance?.let { if(slot.span>1) " · макс. за час $it%" else " · $it%" }.orEmpty()
         Text("${w.direction.arrow()} ${units.windText(w.speed)}    Влажн. ${w.humidity.number()}%    $rain$chance",
             Modifier.padding(vertical=7.dp),fontSize=14.sp,color=colors.onSurface)
         if (expanded) WeatherDetails(w,slot.day,units)

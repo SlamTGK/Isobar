@@ -133,7 +133,8 @@ class AccuracyTest {
     }
     @Test fun chanceUsesBrier() {
         val rows=listOf(sample("GFS",now,0.0).copy(chance=80))
-        val result=ranking(rows,listOf(Point("#",now,rain=2)),24,now,Field.CHANCE,models)
+        assertTrue(ranking(rows,listOf(Point("#",now,rain=2)),24,now,Field.CHANCE,models).isEmpty())
+        val result=ranking(rows,listOf(Point("#",now,rain=2,fullHour=true,mm=.5)),24,now,Field.CHANCE,models)
         assertEquals(.04,result.single().loss,.00001)
     }
     @Test fun validateNotes() {

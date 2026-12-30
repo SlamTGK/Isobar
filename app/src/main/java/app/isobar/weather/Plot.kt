@@ -24,7 +24,7 @@ fun Int?.arrow() = if (this == null) "·" else "↓↙←↖↑↗→↘"[((this
 fun Int?.description() = when (this) {
     0 -> "Ясно"; 1 -> "Малооблачно"; 2 -> "Переменная облачность"; 3 -> "Пасмурно"
     45,48 -> "Туман"; in 51..57 -> "Морось"; in 61..67, in 80..82 -> "Дождь"
-    in 71..77,85,86 -> "Снег"; in 95..99 -> "Гроза"; else -> "Нет данных"
+    in 71..77,85,86 -> "Снег"; in 95..99 -> "Гроза"; 100 -> "Осадки"; else -> "Нет данных"
 }
 
 data class Options(val mode: Mode = Mode.MIX, val step: Int = 0, val flags: Int = 63,
@@ -97,7 +97,7 @@ fun DrawScope.symbol(w: Weather, center: Offset, width: Float, daily: Boolean = 
             when (code) {
                 45,48 -> drawLine(cloud,p(5f,19f),p(20f,19f),s)
                 in 71..77,85,86 -> drawCircle(cloud,1.4f*s,p(x,20f))
-                else -> drawLine(if (code >= 95) gold else tint(0xff409efa,0xff62babb),
+                else -> drawLine(if (code in 95..99) gold else tint(0xff409efa,0xff62babb),
                     p(x,18f),p(x-1,21f),1.6f*s,StrokeCap.Round)
             }
         }

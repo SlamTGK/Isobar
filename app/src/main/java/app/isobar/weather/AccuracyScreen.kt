@@ -26,13 +26,13 @@ internal fun Strip(labels:List<String>,selected:Int,change:(Int)->Unit) {
 }
 
 @Composable
-internal fun AccuracyHelp(title:String,body:String,page:String="accuracy") {
+internal fun AccuracyHelp(title:String,body:String) {
     var show by remember { mutableStateOf(false) }
     val uri=LocalUriHandler.current
     TextButton({show=true}) { Text("ⓘ  $title") }
-    if(show) AlertDialog({show=false},title={Text(title)},text={Text(body)},confirmButton={
+    if(show) AlertDialog({show=false},title={Text(title)},text={Text(body,Modifier.verticalScroll(rememberScrollState()))},confirmButton={
         TextButton({show=false}) {Text("Понятно")}
-    },dismissButton={TextButton({runCatching { uri.openUri("https://github.com/SlamTGK/Isobar/blob/main/docs/help/$page.md") }}) {Text("Справка ↗")}})
+    },dismissButton={TextButton({runCatching { uri.openUri("https://github.com/SlamTGK/Isobar/blob/main/docs/help/verification.md") }}) {Text("Справка ↗")}})
 }
 
 @Composable
@@ -51,14 +51,16 @@ internal fun AccuracyPanel(model:ScreenModel,units:Units,result:PersonalResult?,
     var lead by remember { mutableIntStateOf(6) }
     val pref="station:${city.key}"
     var station by remember(city) { mutableStateOf(db.options.getString(pref,"").orEmpty()) }
+    var filter by remember(city) { mutableStateOf(station) }
+    val source=if((if(tab==4) previous else tab) in listOf(0,3)) filter else station
     val sites=remember(rows) { stations(rows,epoch()) }
-    val site=sites.find { it.id==station } ?: sites.firstOrNull()
-    val selected=if(station=="#") "#" else site?.id
+    val site=if(source.isEmpty() || source=="#") sites.firstOrNull() else sites.find { it.id==source }
+    val selected=when { source.isEmpty() -> site?.id;else -> source }
     val days=remember(city) { mutableIntStateOf(30) }
-    val field=remember(city,lead<0,selected) { mutableStateOf<Field?>(Field.TEMP) }
+    val field=remember(city,lead<0,lead==0,selected) { mutableStateOf<Field?>(Field.TEMP) }
     val scope=rememberCoroutineScope()
-    fun close() { if(tab==3) tab=previous else { open=false;exitQuick?.invoke() } }
-    fun settings() { previous=tab;tab=3 }
+    fun close() { if(tab==4) tab=previous else { open=false;exitQuick?.invoke() } }
+    fun settings() { previous=tab;tab=4 }
     fun update() { revision++;model.personalRevision++ }
     fun archive() {
         val id=site?.id ?: return
@@ -67,7 +69,7 @@ internal fun AccuracyPanel(model:ScreenModel,units:Units,result:PersonalResult?,
             status="Загружаем архив…"
             try {
                 val missing=withContext(Dispatchers.IO) { db.archive(city,id,models) }
-                if(station!="#") { lead=-24;tab=0 }
+                filter=id;lead=-24;tab=0
                 status=if(missing==0) "Архив загружен" else "Пропущено периодов: $missing из 5"
             } catch(e:CancellationException) { throw e }
             catch(_:Exception) { status="Архив не загружен полностью. Попробуйте позже." }
@@ -79,14 +81,27 @@ internal fun AccuracyPanel(model:ScreenModel,units:Units,result:PersonalResult?,
         val reports=model.reports.filterKeys { it in models }
         status="Обновляем наблюдения…"
         try {
-            withContext(Dispatchers.IO) { db.collect(city,reports) }
+            withContext(Dispatchers.IO) {
+                db.collect(city,reports)
+            }
             status=""
         } catch(e:CancellationException) { throw e }
         catch(_:Exception) { status="Наблюдения не обновлены. Показаны сохранённые данные." }
-        update()
+        revision++
     }
-    LaunchedEffect(city,revision) {
-        rows=withContext(Dispatchers.IO) { runCatching { db.read(city) }.getOrDefault(emptyList()) }
+    val primary=model.selectedModel
+    val reports=model.reports
+    LaunchedEffect(city,primary,reports,model.comparing,model.personalRevision,db.revision.intValue,revision) {
+        if(revision>0 && !model.comparing && db.options.getInt("personal:${city.key}",0)==0) {
+            try { withContext(Dispatchers.IO) { db.calculate(city,reports.filterKeys { it in models },primary,0,true) } }
+            catch(e:CancellationException) { throw e }
+            catch(_:Exception) { status="Не удалось сохранить проверку режимов." }
+        }
+    }
+    val period=if(tab==2) db.days(city) else days.intValue
+    val requested=if(tab==0) lead else 0
+    LaunchedEffect(city,revision,db.revision.intValue,period,requested,open) {
+        if(open) rows=withContext(Dispatchers.IO) { runCatching { db.read(city,period,requested) }.getOrDefault(emptyList()) }
     }
     if(exitQuick==null) {
         Button({tab=2;open=true},Modifier.fillMaxWidth()) { Text("Настроить подбор") }
@@ -99,13 +114,13 @@ internal fun AccuracyPanel(model:ScreenModel,units:Units,result:PersonalResult?,
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding().padding(horizontal=14.dp)) {
                 Row(Modifier.fillMaxWidth()) {
-                    Text(if(tab==3) "Сбор данных" else "Точность прогнозов",Modifier.weight(1f).padding(top=10.dp),fontSize=19.sp)
-                    if(tab!=3) IconButton({ settings() }) {Icon(Icons.Default.Settings,"Настройки точности")}
-                    IconButton({close()}) { Icon(Icons.Default.Close,if(tab==3) "Назад" else "Закрыть") }
+                    Text(if(tab==4) "Сбор данных" else "Точность прогнозов",Modifier.weight(1f).padding(top=10.dp),fontSize=19.sp)
+                    if(tab!=4) IconButton({ settings() }) {Icon(Icons.Default.Settings,"Настройки точности")}
+                    IconButton({close()}) { Icon(Icons.Default.Close,if(tab==4) "Назад" else "Закрыть") }
                 }
                 Text(city.name,color=colors.primary)
-                if(tab!=3) Row(Modifier.fillMaxWidth()) {
-                    listOf("Обзор","Наблюдения","Подбор").forEachIndexed { i,label ->
+                if(tab!=4) Row(Modifier.fillMaxWidth()) {
+                    listOf("Обзор","Дневник","Подбор","Польза").forEachIndexed { i,label ->
                         Column(Modifier.weight(1f)) {
                             TextButton({tab=i},Modifier.fillMaxWidth(),contentPadding=PaddingValues(0.dp)) {
                                 Text(label,fontSize=13.sp,color=if(i==tab) colors.primary else colors.onSurface)
@@ -118,23 +133,26 @@ internal fun AccuracyPanel(model:ScreenModel,units:Units,result:PersonalResult?,
                 key(tab) {
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(5.dp)) {
                         if(tab==1) Diary(model,db,city,rows,zone,models,seed) { update() }
-                        else if(tab==3) {
+                        else if(tab==4) {
                             CollectionSettings(model,db)
-                            Text("Архив температур · 24 и 48 ч",fontSize=18.sp)
-                            Text("Прошлые расчёты отдельных моделей и замеры NOAA за месяц. Автоматический выбор Open-Meteo в архив не входит.")
+                            Text("Архив · 24 и 48 ч",fontSize=18.sp)
+                            Text("Температура, ветер и облачность за месяц. Автоматический выбор Open-Meteo в архив не входит.")
                             Button({archive()},enabled=site!=null && !busy) { Text("Загрузить архив · ${site?.id?.drop(1) ?: "нет станции"}") }
                         } else {
                             if(tab==0) Strip(listOf("На телефоне","Архив"),if(lead<0) 1 else 0) {
                                 lead=if(it==1) { if(abs(lead)==48) -48 else -24 } else abs(lead)
                             }
-                            Text(if(tab==2) "По каким данным подбирать · 30 дней" else "Сравнить с",fontSize=13.sp)
+                            Text(if(tab==2) "По каким данным подбирать · $period дней" else "Сравнить с · только просмотр",fontSize=13.sp)
                             val ids=listOf("","#")+sites.map { it.id }
-                            Strip(listOf("Станция","Мои отметки")+sites.map { it.id.drop(1) },ids.indexOf(station)) {
-                                station=ids[it];db.options.edit().putString(pref,station).apply();model.personalRevision++
+                            Strip(listOf("Станция","Мои отметки")+sites.map { it.id.drop(1) },ids.indexOf(source)) {
+                                if(tab==2) {
+                                    station=ids[it];db.options.edit().putString(pref,station).apply();model.personalRevision++
+                                } else filter=ids[it]
                             }
                             if(selected!="#") Text(site?.let { "${it.id.drop(1)} · ${it.km?.fmt() ?: "—"} км · METAR ${it.t.local(zone)}"+
-                                if(epoch()-it.t>10800) " · устарела" else "" } ?: "Нет станции в радиусе 25 км. Можно вести свои наблюдения.",fontSize=13.sp)
+                                if(epoch()-it.t>10800) " · устарела" else "" } ?: if(source.isNotEmpty()) "Станция ${source.drop(1)} недоступна. Выберите другую." else "Нет станции в радиусе 25 км. Можно вести свои наблюдения.",fontSize=13.sp)
                             if(tab==2) PersonalPanel(model,rows,selected,zone,models,result)
+                            else if(tab==3) BenefitPanel(model,db,rows,selected,zone,days,revision)
                             else {
                                 val terms=if(lead<0) listOf(-24,-48) else listOf(0,6,24,48,1,3)+personalLeads.drop(3)
                                 Text("Прогноз на",fontSize=13.sp)
@@ -156,10 +174,12 @@ private fun Overview(model:ScreenModel,rows:List<Point>,selected:String?,lead:In
                      canLoad:Boolean,archive:()->Unit,settings:()->Unit) {
     var days by period
     var field by indicator
-    val fields=when { lead<0 -> listOf(Field.TEMP);selected=="#" -> Field.entries
-        else -> listOf(Field.TEMP,Field.SKY,Field.WIND) }
-    if(lead>=0) Strip(fields.map { it.label }+"Общий индекс",field?.let { fields.indexOf(it) } ?: fields.size) {field=fields.getOrNull(it)}
-    Strip(listOf("За 7 дней","14 дней","30 дней"),listOf(7,14,30).indexOf(days)) { days=listOf(7,14,30)[it] }
+    val fields=when { lead<0 -> listOf(Field.TEMP,Field.SKY,Field.WIND)
+        selected=="#" -> Field.entries.filter { lead!=0 || it!=Field.AMOUNT && it!=Field.CHANCE }
+        else -> listOf(Field.TEMP,Field.SKY,Field.WIND,Field.GUST)+
+            if(lead==0) emptyList() else listOf(Field.RAIN,Field.AMOUNT,Field.CHANCE) }
+    Strip(fields.map { it.label }+"Общий индекс",field?.let { fields.indexOf(it) } ?: fields.size) {field=fields.getOrNull(it)}
+    Strip(historyPeriods.map { "$it дней" },historyPeriods.indexOf(days)) { days=historyPeriods[it] }
     val metric=field
     val groups by produceState<List<List<Rank>>?>(null,rows,selected,lead,metric,models,days) {
         value=null
@@ -167,7 +187,7 @@ private fun Overview(model:ScreenModel,rows:List<Point>,selected:String?,lead:In
             val now=epoch()
             val recent=rows.filter { it.t>=now-days*86400L }
             val obs=recent.filter { it.id==selected }
-            (if(metric==null) weights.keys else listOf(metric)).map { ranking(recent,obs,lead,now,it,models) }
+            (if(metric==null) weights.keys else listOf(metric)).map { ranking(recent,obs,lead,now,it,models,days) }
         }
     }
     val lists=groups ?: return
@@ -181,10 +201,12 @@ private fun Overview(model:ScreenModel,rows:List<Point>,selected:String?,lead:In
         }
     } else if(lists.firstOrNull().isNullOrEmpty()) {
         Text("Пока недостаточно данных",style=MaterialTheme.typography.titleMedium)
-        Text(if(selected=="#") "Добавьте наблюдения для этого показателя. Прогноз должен быть сохранён заранее." else
-            "Повторите проверку после срока прогноза или загрузите архив температуры за месяц.")
-        if(selected!="#") Button(archive,enabled=canLoad) {Text("Загрузить историю")}
+        Text(if(selected=="#") "Добавьте наблюдения для этого показателя. Прогноз должен быть сохранён заранее."
+            else if(metric.precip) "Нужна часовая сумма METAR. Многие станции её не передают. Можно использовать дневник." else
+            "Повторите проверку после срока прогноза или загрузите архив на 24 и 48 часов.")
+        if(selected!="#" && !metric.precip && metric!=Field.GUST) Button(archive,enabled=canLoad) {Text("Загрузить историю")}
         TextButton(settings) { Text("Настроить сбор данных") }
-    } else RatingCards(lists.first(),units,zone,model)
-    AccuracyHelp("Как сравниваем","Берём общие часы моделей с данными. Срок на телефоне отсчитывается от загрузки с округлением вверх до часа. Допуск METAR ±15 мин, личные отметки ±30 мин. Осадки за час сверяем после его окончания. Одна отметка может пропустить краткий дождь.")
+    } else RatingCards(lists.first(),units,zone,model,lead)
+    if(metric!=null) Coverage(rows,selected,lead,metric,models,days)
+    AccuracyHelp("Как сравниваем","В обзоре — строго общие часы. В подборе сначала исключаем редкие источники. Срок на телефоне отсчитывается от загрузки с округлением вверх до часа. Допуск METAR ±15 мин, личные отметки ±30 мин. Для сухого часа нужна отметка за весь интервал, для вероятности — количество осадков. Подсказанные ответы о небе и осадках не участвуют в рейтинге.")
 }

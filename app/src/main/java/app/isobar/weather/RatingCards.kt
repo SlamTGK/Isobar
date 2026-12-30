@@ -23,15 +23,15 @@ internal fun Bar(percent:Double) {
 }
 
 internal fun Rank.quality()=when(field) {
-    Field.TEMP,Field.WIND -> percent(2.0)
-    Field.CHANCE,Field.RAIN,Field.FOG,Field.STORM,Field.GALE,Field.BLIZZARD -> (1-loss)*100
+    Field.TEMP,Field.WIND,Field.GUST,Field.AMOUNT -> percent(2.0)
+    Field.SKY,Field.CHANCE,Field.RAIN,Field.FOG,Field.STORM,Field.GALE,Field.BLIZZARD -> (1-loss)*100
     else -> percent(0.0)
 }
 
 @Composable
-internal fun RatingCards(data:List<Rank>,units:Units,zone:ZoneId,model:ScreenModel) {
+internal fun RatingCards(data:List<Rank>,units:Units,zone:ZoneId,model:ScreenModel,lead:Int) {
     val field=data.first().field
-    val numeric=field==Field.TEMP || field==Field.WIND
+    val numeric=field.numeric
     var sort by remember(field) { mutableIntStateOf(0) }
     val ranks=remember(data,sort) { if(sort==0) data else data.sortedByDescending { it.quality() } }
     val first=ranks.first()
@@ -39,10 +39,10 @@ internal fun RatingCards(data:List<Rank>,units:Units,zone:ZoneId,model:ScreenMod
     val days=remember(first,zone) { first.pairs.map { Instant.ofEpochSecond(it.t).atZone(zone).toLocalDate() }.distinct().size }
     val event=field in listOf(Field.RAIN,Field.FOG,Field.GALE,Field.STORM,Field.BLIZZARD)
     val ready=n>=30 && days>=7 && ranks.size>=2 && (!event || first.hits+first.missed>=5)
-    val tie=ranks.drop(1).firstOrNull()?.let { if(sort==0) abs(it.loss-first.loss)<1e-6 else it.quality()==first.quality() }==true
-    val unit=if(field==Field.WIND) "м/с" else units.degrees
+    val tie=ranks.drop(1).firstOrNull()?.let { if(sort==0) abs(it.loss-first.loss)<field.threshold() else abs(it.quality()-first.quality())<1.0 }==true
+    val unit=when(field) {Field.TEMP -> units.degrees;Field.AMOUNT -> "мм";else -> "м/с"}
     val factor=if(field==Field.TEMP && units.fahrenheit) 1.8 else 1.0
-    val limit=if(field==Field.WIND) "2 м/с" else "2 °C"
+    val limit=if(field==Field.TEMP) "2 °C" else "2 $unit"
     val colors=MaterialTheme.colorScheme
     var expanded by remember(ranks) { mutableStateOf<ForecastModel?>(null) }
     if(numeric) Strip(listOf("По ошибке","По попаданиям"),sort) {sort=it}
@@ -50,8 +50,12 @@ internal fun RatingCards(data:List<Rank>,units:Units,zone:ZoneId,model:ScreenMod
         Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
             Text(when {
                 !ready -> "Предварительные результаты"
-                tie -> "Несколько моделей на первом месте"
-                else -> "★ ${first.model.label} · лучший результат"
+                tie -> "Лидеры близки по результату"
+                else -> "${first.model.label} · " + when {
+                    !numeric -> "лучший балл за период"
+                    sort==0 -> "наименьшая ошибка"
+                    else -> "чаще в пределах ±$limit"
+                }
             },style=MaterialTheme.typography.titleMedium,color=colors.primary)
             Text("Проверено: $n · дней с замерами: $days",fontSize=13.sp)
             if(!ready) {
@@ -69,11 +73,13 @@ internal fun RatingCards(data:List<Rank>,units:Units,zone:ZoneId,model:ScreenMod
             }
         }
     }
-    AccuracyHelp(when { numeric -> "Попадания в ±$limit"; event -> "Успешные прогнозы события";field==Field.CHANCE -> "Балл вероятности";else -> "Точные совпадения" },
+    AccuracyHelp(when { numeric -> "Попадания в ±$limit"; event -> "Успешные прогнозы события";field==Field.CHANCE -> "Балл вероятности";field==Field.SKY -> "Балл облачности";else -> "Точные совпадения" },
         when {
             numeric -> "Полосы показывают долю ошибок не более $limit. Средняя ошибка учитывает размер каждого промаха. Нажмите модель для подробностей. Галочка у основной модели."
             event -> "Попадания делятся на сумму попаданий, пропусков и ложных тревог. Дни без события не завышают балл. Без событий оценка предварительная."
-            field==Field.CHANCE -> "100 × (1 − оценка Брайера). Чем ближе вероятность к реальному исходу, тем выше балл."
+            field==Field.CHANCE -> "Проверяем превышение 0,1 мм за завершённый час. Балл = 100 × (1 − оценка Брайера). Чем ближе вероятность к реальному исходу, тем выше балл."
+            field==Field.SKY -> "При совпадении даём 100 баллов, при ошибке на 1, 2 или 3 категории — 65, 25 или 0. Неопределённые наблюдения исключаем."
+            field==Field.LEVEL || field==Field.TYPE -> "Совпадение среди часов, где есть данные о виде или силе. Пропуски самих осадков смотрите в показателе «Осадки»."
             else -> "Доля точных совпадений с выбранным источником наблюдений."
         })
     ranks.forEachIndexed { i,r ->
@@ -83,7 +89,11 @@ internal fun RatingCards(data:List<Rank>,units:Units,zone:ZoneId,model:ScreenMod
             Row {
                 Text("${i+1}. ${r.model.label}"+if(r.model==model.selectedModel) " ✓" else "",Modifier.weight(1f))
                 if(numeric) Text("${(r.error*factor).fmt()} $unit   ",color=colors.onSurfaceVariant)
-                Text((if(event && r.hits+r.missed+r.falseAlarm==0) "—" else "${pct.fmt()}%")+if(chosen) " ▴" else " ▾",color=colors.primary)
+                Text((when {
+                    event && r.hits+r.missed+r.falseAlarm==0 -> "—"
+                    field==Field.CHANCE || field==Field.SKY -> "${pct.fmt()}/100"
+                    else -> "${pct.fmt()}%"
+                })+if(chosen) " ▴" else " ▾",color=colors.primary)
             }
             Spacer(Modifier.height(6.dp))
             Bar(pct)
@@ -94,10 +104,19 @@ internal fun RatingCards(data:List<Rank>,units:Units,zone:ZoneId,model:ScreenMod
                 Text("Средняя ошибка ${(r.error*factor).fmt()} $unit")
                 Text(if(abs(r.bias*factor)<.05) "Без заметного смещения" else
                     "В среднем ${if(r.bias>0) "завышает" else "занижает"} на ${(abs(r.bias)*factor).fmt()} $unit")
-                if(field==Field.TEMP) Text("±1 °C: ${r.percent(1.0).fmt()}% · ±2 °C: ${r.percent(2.0).fmt()}%")
+                if(field==Field.TEMP) Text((1..3).joinToString(" · ") { "±$it °C: ${r.percent(it.toDouble()).fmt()}%" })
+                Text("В 90% проверок ошибка до ${(r.pairs.p90()*factor).fmt()} $unit")
                 Chart(r,zone)
-            } else if(event) Text("Попаданий ${r.hits} · пропусков ${r.missed} · ложных ${r.falseAlarm}\nВсе совпадения: ${r.percent(0.0).fmt()}%")
-            else if(field==Field.CHANCE) Text("Брайер: ${String.format(ru,"%.3f",r.loss)}")
+            } else if(event) {
+                Text("Попаданий ${r.hits} · пропусков ${r.missed} · ложных ${r.falseAlarm}\nВсе совпадения: ${r.percent(0.0).fmt()}%")
+                if(field==Field.RAIN) Text("Эпизодов осадков: ${r.wetEpisodes}. Разделяем их только по подтверждённым сухим интервалам.")
+            }
+            else if(field==Field.CHANCE) {
+                Text("Брайер: ${String.format(ru,"%.3f",r.loss)}")
+                remember(r,lead) { probabilityBaseline(r.pairs,lead) }?.let { (forecast,history) ->
+                    Text(String.format(ru,"После 10 прошлых замеров: модель %.3f · частота осадков %.3f. Меньше лучше.",forecast,history))
+                }
+            }
             if(model.selectedModel!=r.model) TextButton({model.refresh(mode=r.model)},enabled=!model.loading) {Text("Выбрать ${r.model.label} основной")}
             HorizontalDivider()
         }
@@ -114,13 +133,14 @@ private fun Chart(rank:Rank,zone:ZoneId) {
     var index by remember(list) { mutableIntStateOf(list.lastIndex) }
     var zoom by remember(list) { mutableFloatStateOf(1f) }
     val colors=MaterialTheme.colorScheme
-    val unit=if(rank.field==Field.TEMP) "°C" else "м/с"
+    val unit=when(rank.field) { Field.TEMP -> "°C";Field.AMOUNT -> "мм";else -> "м/с" }
     val body:@Composable ()->Unit={
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
             TextButton({delta=!delta}) { Text(if(delta) "К прогнозу" else "Отклонения") }
             TextButton({full=!full}) { Text(if(full) "Свернуть" else "На весь экран") }
         }
-        Strip(listOf("24 ч","3 дня","7 дней","30 дней"),listOf(1,3,7,30).indexOf(days)) { days=listOf(1,3,7,30)[it];zoom=1f }
+        val periods=listOf(1,3)+historyPeriods
+        Strip(listOf("24 ч","3 дня")+historyPeriods.map { "$it дней" },periods.indexOf(days)) { days=periods[it];zoom=1f }
         if(delta) Text("Выше нуля — завышение · $unit",fontSize=13.sp)
         else Row { Text("● Прогноз  ",color=colors.primary);Text("● Факт · $unit") }
         val count=(list.size/zoom).roundToInt().coerceIn(min(2,list.size),list.size)

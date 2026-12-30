@@ -3,6 +3,8 @@ package app.isobar.weather
 import kotlin.math.*
 
 internal const val MONTH=30*86400L
+internal const val YEAR=365*86400L
+internal val historyPeriods=listOf(7,14,30,90,365)
 internal val personalLeads=listOf(6)+(1..15).map { it*24 }
 internal val horizons=listOf(0,1,3)+personalLeads
 internal fun leadLabel(hours:Int)=when {
@@ -15,14 +17,19 @@ internal fun epoch()=System.currentTimeMillis()/1000
 // Sources: model name, @ICAO or # (personal). Negative leads are historical runs.
 internal data class Point(val id:String,val t:Long,val lead:Int=0,val issued:Long=t,
     val temp:Double?=null,val sky:Int?=null,val rain:Int?=null,val strength:Int?=null,
-    val flags:Int?=null,val wind:Double?=null,val chance:Int?=null,val km:Double?=null) {
-    fun encode()=listOf(temp,sky,rain,strength,flags,wind,chance,km).joinToString("|"){it?.toString().orEmpty()}
+    val flags:Int?=null,val wind:Double?=null,val chance:Int?=null,val km:Double?=null,
+    val mm:Double?=null,val fullHour:Boolean=false,val suggested:Int=0,val gust:Double?=null) {
+    fun encode()=listOf(temp,sky,rain,strength,flags,wind,chance,km,mm,if(fullHour) 1 else 0,suggested,gust)
+        .joinToString("|"){it?.toString().orEmpty()}
     companion object {
         fun decode(id:String,t:Long,lead:Int,issued:Long,v:String):Point {
             val a=v.split('|')
-            fun number(i:Int)=a[i].takeIf { it.isNotEmpty() }?.toDouble()?.also { require(it.isFinite()) }
-            fun int(i:Int)=a[i].takeIf { it.isNotEmpty() }?.toInt()
-            return Point(id,t,lead,issued,number(0),int(1),int(2),int(3),int(4),number(5),int(6),number(7))
+            require(a.size==8 || a.size==12)
+            fun number(i:Int)=a.getOrNull(i)?.takeIf { it.isNotEmpty() }?.toDouble()?.also { require(it.isFinite()) }
+            fun int(i:Int)=a.getOrNull(i)?.takeIf { it.isNotEmpty() }?.toInt()
+            require(int(9) in listOf(null,0,1))
+            return Point(id,t,lead,issued,number(0),int(1),int(2),int(3),int(4),number(5),int(6),number(7),
+                number(8),int(9)==1,int(10) ?: 0,number(11))
         }
     }
 }
@@ -43,11 +50,17 @@ internal fun Weather.point(m:ForecastModel,lead:Int,issued:Long):Point {
         55,57,65,67,75,82,86 -> 3
         else -> null
     }
-    val sky=code?.takeIf { it in 0..3 }
-        ?: clouds?.let { when { it<13 -> 0; it<38 -> 1; it<88 -> 2; else -> 3 } }
+    val sky=clouds?.let { when { it<13 -> 0; it<38 -> 1; it<88 -> 2; else -> 3 } }
+        ?: code?.takeIf { it in 0..3 }
     val flags=code?.let { (if(it==45 || it==48) 1 else 0) or (if(it in listOf(95,96,99)) 2 else 0) or
         (if((speed ?: 0.0)>=15) 4 else 0) or (if(kind==3 && (speed ?: 0.0)>=15) 8 else 0) }
-    return Point(m.name,time.toEpochSecond(),lead,issued,temp,sky,kind,level,flags,speed,chance)
+    val rain=when {
+        mm==null -> kind
+        mm<.1 -> 0
+        else -> kind?.takeIf { it>0 } ?: 7
+    }
+    return Point(m.name,time.toEpochSecond(),lead,issued,temp,sky,rain,level.takeIf { rain!=0 },flags,speed,chance,
+        mm=mm,gust=gust)
 }
 
 internal fun snapshots(reports:Map<ForecastModel,Report>)=reports.flatMap { (m,r) ->
@@ -67,19 +80,27 @@ internal fun nearest(sorted:List<Point>,t:Long,tolerance:Long=900):Point? {
 
 internal enum class Field(val label:String) {
     TEMP("Температура"),SKY("Облачность"),RAIN("Осадки"),TYPE("Вид осадков"),LEVEL("Сила осадков"),
-    WIND("Ветер"),FOG("Туман"),STORM("Гроза"),GALE("Сильный ветер"),BLIZZARD("Снег с ветром ≥15 м/с"),CHANCE("Вероятность")
+    WIND("Ветер"),FOG("Туман"),STORM("Гроза"),GALE("Сильный ветер"),BLIZZARD("Снег с ветром ≥15 м/с"),CHANCE("Вероятность"),
+    GUST("Порывы"),AMOUNT("Осадки, мм")
 }
+internal val Field.precip get()=this==Field.RAIN || this==Field.TYPE || this==Field.LEVEL || this==Field.CHANCE || this==Field.AMOUNT
+internal val Field.numeric get()=this==Field.TEMP || this==Field.WIND || this==Field.GUST || this==Field.AMOUNT
+internal val Field.event get()=this==Field.RAIN || this in Field.FOG..Field.BLIZZARD
 internal fun Point.value(field:Field):Double?=when(field) {
     Field.TEMP -> temp
     Field.WIND -> wind
     Field.SKY -> sky?.toDouble()
-    Field.RAIN,Field.CHANCE -> rain?.let { if(it==0) 0.0 else 1.0 }
+    Field.RAIN -> rain?.let { if(it==0) 0.0 else 1.0 }
+    Field.CHANCE -> mm?.let { if(it>.1) 1.0 else 0.0 }
+    Field.AMOUNT -> mm
+    Field.GUST -> gust
     Field.TYPE -> rain?.toDouble()
     Field.LEVEL -> strength?.toDouble()
     else -> if(id!="#" && wind==null && field in listOf(Field.GALE,Field.BLIZZARD)) null else
         flags?.let { if(it and (1 shl (field.ordinal-Field.FOG.ordinal))!=0) 1.0 else 0.0 }
 }
-internal data class Check(val t:Long,val predicted:Double,val actual:Double) {
+internal data class Check(val t:Long,val predicted:Double,val actual:Double,val observed:Long=t,
+    val received:Long=observed,val issued:Long?=null) {
     val delta get()=predicted-actual
 }
 internal data class Rank(val model:ForecastModel,val pairs:List<Check>,val field:Field) {
@@ -88,49 +109,107 @@ internal data class Rank(val model:ForecastModel,val pairs:List<Check>,val field
     val hits=pairs.count { it.predicted==1.0 && it.actual==1.0 }
     val missed=pairs.count { it.predicted==0.0 && it.actual==1.0 }
     val falseAlarm=pairs.count { it.predicted==1.0 && it.actual==0.0 }
+    val hasScore get()=!field.event || hits+missed+falseAlarm>0
+    val wetEpisodes by lazy { pairs.wetEpisodes() }
     fun percent(limit:Double)=100.0*pairs.count { abs(it.delta)<=limit+1e-8 }/pairs.size
     val loss=when(field) {
         Field.CHANCE -> pairs.map { it.delta*it.delta }.average()
-        Field.TEMP,Field.WIND -> error
+        Field.TEMP,Field.WIND,Field.GUST,Field.AMOUNT -> error
+        Field.SKY -> pairs.map { skyLoss(it.delta) }.average()
         Field.RAIN,Field.FOG,Field.GALE,Field.STORM,Field.BLIZZARD -> 1.0-hits.toDouble()/max(1,hits+missed+falseAlarm)
         else -> 1-percent(0.0)/100
     }
 }
 
-internal fun ranking(points:List<Point>,observations:List<Point>,lead:Int,now:Long,field:Field,
-                     models:List<ForecastModel>):List<Rank> {
-    val window=now-MONTH..now
-    val obs=observations.filter { it.t in window && it.value(field)!=null && (field!=Field.TYPE || it.rain in 1..6) }
-        .sortedBy { it.t }
-    if(obs.isEmpty()) return emptyList()
-    val groups=points.filter { it.t in window && it.lead==lead &&
+// Only split an episode on a verified dry interval. A gap may hide continued rain.
+internal fun List<Check>.wetEpisodes():Int {
+    var wet=false
+    return sortedBy { it.t }.count {
+        val start=!wet && it.actual==1.0
+        wet=it.actual==1.0
+        start
+    }
+}
+
+internal fun skyLoss(delta:Double)=when(abs(delta).toInt()) {0->0.0;1->.35;2->.75;else->1.0}
+
+// A note about a completed hour describes its precipitation only. Other fields
+// always belong to the instant of measurement. Never turn a dry instant into a dry hour.
+internal class Facts(observations:List<Point>,val field:Field,val now:Long,val current:Boolean=false) {
+    private val interval=field.precip && !current
+    private val obs=observations.filter { o ->
+        o.t<=now && o.issued<=now && o.value(field)!=null && (field!=Field.TYPE || o.rain in 1..6) &&
+            !(field==Field.SKY && o.suggested and 1!=0 || field.precip && o.suggested and 2!=0) &&
+            (!field.precip || if(current) !o.fullHour else o.fullHour || (o.rain ?: 0)>0 && field!=Field.CHANCE && field!=Field.AMOUNT)
+    }.sortedBy { it.t }
+    private val tolerance=if(obs.firstOrNull()?.id=="#") 1800L else 900L
+    private val totals=if(!interval) emptyMap() else obs.groupBy {
+        when {
+            it.id.startsWith("@") -> (it.t+1800)/3600*3600
+            it.fullHour -> it.t/3600*3600
+            else -> (it.t+3599)/3600*3600
+        }
+    }.mapValues { (_,list) ->
+        // Use positive evidence for occurrence; a measured total controls amount/probability.
+        list.maxWith(compareBy<Point> { field==Field.RAIN && it.rain!=0 }.thenBy { it.fullHour }
+            .thenBy { it.strength ?: 0 }.thenBy { it.t })
+    }
+    fun at(t:Long,issued:Long):Point? {
+        if(t>now) return null
+        if(interval) return totals[t]?.takeIf {
+            if(it.id.startsWith("@")) it.fullHour && abs(it.t-t)<=900 && issued<=minOf(t,it.t)-3600
+            else issued<=t-3600
+        }
+        if(current) {
+            val from=maxOf(issued,t-tolerance)
+            val i=obs.binarySearchBy(from){it.t}
+            return obs.getOrNull(if(i<0) -i-1 else i)?.takeIf { it.t<=t+tolerance }
+        }
+        val o=nearest(obs,t,tolerance) ?: return null
+        return o.takeIf { issued<=it.t && it.t-t<1800 }
+    }
+}
+
+// Compare probability against the frequency observed before each forecast.
+internal fun probabilityBaseline(pairs:List<Check>,lead:Int):Pair<Double,Double>? {
+    val ordered=pairs.sortedBy { it.received }
+    var n=0;var wet=0.0
+    val losses=mutableListOf<Pair<Double,Double>>()
+    fun cutoff(p:Check)=p.issued ?: p.t-(abs(lead)+1)*3600L
+    for(p in pairs.sortedBy(::cutoff)) {
+        while(n<ordered.size && ordered[n].received<cutoff(p)) wet+=ordered[n++].actual
+        if(n>=10) losses.add(p.delta*p.delta to (wet/n-p.actual).pow(2))
+    }
+    return if(losses.isEmpty()) null else losses.map { it.first }.average() to losses.map { it.second }.average()
+}
+
+internal typealias Matched=Map<ForecastModel,Map<Long,Check>>
+internal fun matches(points:List<Point>,facts:Facts,lead:Int,field:Field,models:List<ForecastModel>,since:Long):Matched {
+    val groups=points.filter { it.t in since..facts.now && it.lead==lead &&
         (lead==0 || it.t-it.issued in abs(lead)*3600L until (abs(lead)+1)*3600L) }.groupBy { it.id }
-    val perModel=models.associateWith { m ->
-        val rows=groups[m.name].orEmpty().sortedBy { it.t }
+    return models.associateWith { m ->
         val checks=mutableMapOf<Long,Check>()
         val used=mutableSetOf<Long>()
-        for(o in obs) {
-            val tolerance=if(o.id=="#") 1800L else 900L
-            // Hourly precipitation describes the interval ending at the timestamp.
-            val interval=lead!=0 && o.id=="#" && field in listOf(Field.RAIN,Field.CHANCE,Field.TYPE,Field.LEVEL)
-            val p=when {
-                lead==0 && o.id=="#" -> rows.lastOrNull { it.issued<=o.t && abs(it.t-o.t)<=tolerance }
-                interval -> {
-                    val i=rows.binarySearchBy(o.t) { it.t }
-                    rows.getOrNull(if(i>=0) i else -i-1)?.takeIf { it.t-o.t<3600 }
-                }
-                else -> nearest(rows,o.t,tolerance)
-            }
-            if(p==null || (p.issued>o.t && (lead!=0 || o.id=="#"))) continue
-            if(!interval && nearest(obs,p.t,tolerance)?.t!=o.t && lead!=0) continue
-            val pred=if(field==Field.CHANCE) p.chance?.div(100.0) else p.value(field)
-            if(pred!=null && used.add(p.t)) checks[o.t]=Check(o.t,pred,o.value(field)!!)
+        for(p in groups[m.name].orEmpty().sortedByDescending { it.t }) {
+            val pred=(if(field==Field.CHANCE) p.chance?.div(100.0) else p.value(field)) ?: continue
+            val o=facts.at(p.t,p.issued) ?: continue
+            if(used.add(o.t)) checks[p.t]=Check(p.t,pred,o.value(field)!!,o.t,o.issued,p.issued)
         }
         checks
     }.filterValues { it.isNotEmpty() }
-    val common=perModel.values.map { it.keys.toSet() }.reduceOrNull { a,b -> a.intersect(b) }.orEmpty()
+}
+
+internal fun Matched.commonRanks(field:Field):List<Rank> {
+    val first=values.minByOrNull { it.size } ?: return emptyList()
+    val common=first.keys.filter { t -> values.all { it[t]?.observed==first.getValue(t).observed } }.sorted()
     if(common.isEmpty()) return emptyList()
-    return perModel.map { (m,v) -> Rank(m,common.sorted().map { v.getValue(it) },field) }.sortedBy { it.loss }
+    return map { (m,v) -> Rank(m,common.map { v.getValue(it) },field) }.sortedBy { it.loss }
+}
+internal fun ranking(points:List<Point>,observations:List<Point>,lead:Int,now:Long,field:Field,
+                     models:List<ForecastModel>,days:Int=30):List<Rank> {
+    val since=now-days*86400L
+    val facts=Facts(observations.filter { it.t>=since },field,now,lead==0)
+    return matches(points,facts,lead,field,models,since).commonRanks(field)
 }
 
 internal val weights=mapOf(Field.TEMP to 30,Field.RAIN to 30,Field.SKY to 20,Field.WIND to 10,
@@ -151,7 +230,6 @@ internal fun composite(groups:List<List<Rank>>,zone:java.time.ZoneId):Composite 
             val rank=group.first { it.model==m }
             val score=when(rank.field) {
                 Field.TEMP,Field.WIND -> rank.percent(2.0)
-                Field.SKY -> rank.pairs.map { listOf(100,65,25,0)[abs(it.delta).toInt()] }.average()
                 else -> (1-rank.loss)*100
             }
             score*weights.getValue(rank.field)

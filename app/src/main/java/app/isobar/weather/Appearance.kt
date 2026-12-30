@@ -51,7 +51,7 @@ data class Units(
         return when(metric) {
             Metric.TEMP -> temp(w.temp).deg() + if(slot.day) " / ${temp(slot.night).deg()}" else ""
             Metric.WIND -> "${speed(w.speed).number()} / ${speed(w.gust).number()} ${wind.label}"
-            Metric.RAIN -> rainText(w.mm)+(w.chance?.let { " / $it%" } ?: "")
+            Metric.RAIN -> rainText(w.mm)+(w.chance?.let { if(slot.span>1) " / макс. $it%" else " / $it%" } ?: "")
             Metric.PRESSURE -> pressureText(w)
             Metric.VISIBILITY -> visibility(w.visibilityM)
             Metric.UV -> w.uv.number()

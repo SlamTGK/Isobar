@@ -61,13 +61,20 @@ private fun Forecast.interval(start: ZonedDateTime, count: Int, sample: Weather)
     var sum=0.0
     var complete=true
     var chance:Int?=null
+    var peakWet:Weather?=null
     val first=start.toEpochSecond()
     for(i in 1..count) {
         val hour=byTime[first+3600L*i]
         if(hour?.mm==null) complete=false else sum+=hour.mm
+        if(hour?.mm!=null && hour.mm>=.1 && hour.mm>(peakWet?.mm ?: 0.0)) peakWet=hour
         hour?.chance?.let { chance=max(chance ?: it,it) }
     }
-    return Slot(sample.copy(mm=if(complete) sum else null,chance=chance),span=count)
+    val code=when {
+        peakWet!=null -> peakWet.code?.takeIf { it>=51 } ?: 100
+        complete && sample.code in 51..86 -> sample.skyCode()
+        else -> sample.code
+    }
+    return Slot(sample.copy(mm=if(complete) sum else null,chance=chance,code=code),span=count)
 }
 
 val hourPeriods = listOf(6,12,24,48,72)
