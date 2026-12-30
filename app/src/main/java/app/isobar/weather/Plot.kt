@@ -214,23 +214,30 @@ internal fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Me
         val bottom = (190-reduction)*d
         val clear=Feature.CLEAR in features
         val line = faint.copy(alpha=if(clear) .09f else .16f)
+        val fadeEnd=(top+bottom)/2
+        fun fadeIn(color:Color)=Brush.verticalGradient(listOf(color.copy(alpha=0f),color),endY=fadeEnd)
         if(hourly && Feature.NIGHT in features) slots.indices.forEach { i ->
             light[i].forEach { section ->
-                if(!section.daylight) drawRect(Color(0xff5268ba).copy(alpha=.18f),
+                if(!section.daylight) drawRect(fadeIn(Color(0xff5268ba).copy(alpha=.18f)),
                     Offset((i+section.start)*cell,0f),Size((section.end-section.start)*cell,size.height))
             }
         }
-        if(options.on(11)) slots.forEachIndexed { i,s ->
-            if(s.w.time.dayOfWeek.value>=6)
-                drawRect(Color(0xffed995d).copy(alpha=.09f),Offset(i*cell,0f),Size(cell,size.height))
+        if(options.on(11)) {
+            val weekend=fadeIn(Color(0xffed995d).copy(alpha=.09f))
+            slots.forEachIndexed { i,s ->
+                if(s.w.time.dayOfWeek.value>=6)
+                    drawRect(weekend,Offset(i*cell,0f),Size(cell,size.height))
+            }
         }
-        if (selected in slots.indices) drawRoundRect(accent.copy(alpha=.13f),
+        if (selected in slots.indices) drawRoundRect(fadeIn(accent.copy(alpha=.13f)),
             Offset(selected*cell,0f),Size(cell,size.height),CornerRadius(9*d))
+        val columnGrid=fadeIn(line)
+        val dateGrid=fadeIn(faint.copy(alpha=.5f))
         for (i in 1 until n) {
             val midnight = slots[i].day != slots[i-1].day ||
                 (!slots[i].day && slots[i].w.time.dayOfYear != slots[i-1].w.time.dayOfYear)
             val monday=clear && slots[i].day && slots[i].w.time.dayOfWeek.value==1
-            drawLine(if (midnight || monday) faint.copy(alpha=.5f) else line,Offset(i*cell,0f),Offset(i*cell,size.height),if(monday) d else .6f*d)
+            drawLine(if (midnight || monday) dateGrid else columnGrid,Offset(i*cell,0f),Offset(i*cell,size.height),if(monday) d else .6f*d)
         }
         val low = if(metric in listOf(Metric.WIND,Metric.CHANCE,Metric.CHANGE,Metric.SNOWFALL)) 0 else numbers.minOrNull() ?: 0
         val high = if(metric==Metric.CHANCE) 100 else numbers.maxOrNull() ?: 0
