@@ -22,8 +22,13 @@ data class Forecast(val now: Weather, val hours: List<Weather>) {
     internal val byTime by lazy { hours.associateBy { it.time.toEpochSecond() } }
     internal val byDate by lazy { hours.groupBy { it.time.toLocalDate() } }
 }
+internal fun Int?.isFog()=this==45 || this==48
+internal val Weather.strongWind get()=(speed ?: 0.0)>=15.0
+
 data class Slot(val w: Weather, val day: Boolean = false, val night: Double? = null, val span: Int = 1,
-                val feelsNight:Double?=null,val variation:Double?=null)
+                val feelsNight:Double?=null,val variation:Double?=null,val fog:Boolean=w.code.isFog()) {
+    fun description()=w.code.description()+if(fog && !w.code.isFog()) " · также туман" else ""
+}
 enum class Metric(val label: String) {
     TEMP("°C"), PRESSURE("Давление"), WIND("Ветер"), HUMIDITY("Влажность"), RAIN("Осадки"),
     CLOUDS("Облачность"), UV("УФ-индекс"), DEW("Точка росы"), VISIBILITY("Видимость"),
@@ -67,6 +72,8 @@ private fun Forecast.interval(start: ZonedDateTime, count: Int, sample: Weather)
     var chance:Int?=null
     var peakWet:Weather?=null
     val first=start.toEpochSecond()
+    // Fog is instantaneous: include the start, unlike the preceding-hour precipitation sums.
+    val fog=(0 until count).any { byTime[first+3600L*it]?.code.isFog() }
     for(i in 1..count) {
         val hour=byTime[first+3600L*i]
         if(hour?.mm==null) complete=false else sum+=hour.mm
@@ -80,7 +87,8 @@ private fun Forecast.interval(start: ZonedDateTime, count: Int, sample: Weather)
         else -> sample.code
     }
     return Slot(sample.copy(mm=if(complete) sum else null,chance=chance,code=code,
-        snowfall=snow,liquid=null,mixedWet=(peakWet?.snowfall ?: 0.0)>0 && (peakWet?.liquid ?: 0.0)>0),span=count)
+        snowfall=snow,liquid=null,mixedWet=(peakWet?.snowfall ?: 0.0)>0 && (peakWet?.liquid ?: 0.0)>0),
+        span=count,fog=fog)
 }
 
 val hourPeriods = listOf(6,12,24,48,72)
@@ -138,10 +146,12 @@ fun demo(): Forecast {
         val d = i / 24
         val temp = highs[d] - (4 - 4 * cos((h - 14) * PI / 12)).roundToInt()
         val rain = if (d % 4 in 1..2 && h in 11..16) (h - 10) * 0.25 else 0.0
+        val fog = d in 2..3 && h in 5..(if(d==2) 8 else 12)
+        val wind = if(d==4 && h in 10..13) 16.0 else 2.0 + i % 6
         Weather(start.plusHours(i.toLong()), temp.toDouble(), temp - 4.0,
-            if (rain > 0) (if (temp < 0) 73 else 61) else d % 4,
-            2.0 + i % 6, i * 17 % 360, 68 + i % 22, rain, if (rain > 0) 75 else 5, d * 21 % 100, 2,
-            1012 + 9 * sin(i / 18.0), 6.0 + i % 6, temp - 3.0, if (rain>0) 3300 else 18000,
+            if(fog) 45 else if (rain > 0) (if (temp < 0) 73 else 61) else d % 4,
+            wind, i * 17 % 360, 68 + i % 22, rain, if (rain > 0) 75 else 5, d * 21 % 100, 2,
+            1012 + 9 * sin(i / 18.0), wind+4, temp - 3.0, if(fog) 400 else if (rain>0) 3300 else 18000,
             Daylight(LocalTime.of(8,30-d), LocalTime.of(16,5+d), 455+2*d),5.0+d,temp-1.0)
     }
     val yesterday=hours.take(24).map { it.copy(time=it.time.minusDays(1),temp=it.temp?.plus(3)) }

@@ -57,7 +57,7 @@ data class Features(
     }
 }
 
-private fun <T> Set<T>.flip(value:T)=if(value in this) this-value else this+value
+internal fun <T> Set<T>.flip(value:T)=if(value in this) this-value else this+value
 
 internal enum class FeatureGroup { MAIN,MODELS,GRAPH,DATA,MAP }
 

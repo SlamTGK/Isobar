@@ -3,6 +3,57 @@ package app.isobar.weather
 import kotlin.math.roundToInt
 import java.time.LocalTime
 
+internal enum class GraphLayer(val metric:Metric,val title:String=metric.label) {
+    WIND(Metric.WIND), GUST(Metric.WIND,"Порывы"), PRESSURE(Metric.PRESSURE),
+    HUMIDITY(Metric.HUMIDITY), CLOUDS(Metric.CLOUDS), CHANCE(Metric.CHANCE),
+    RAIN(Metric.RAIN), DEW(Metric.DEW), VISIBILITY(Metric.VISIBILITY), UV(Metric.UV);
+
+    // Keep the chart shape independent of display units and rounding.
+    fun value(w:Weather):Double?=when(this) {
+        WIND -> w.speed
+        GUST -> w.gust
+        PRESSURE -> w.pressureHpa
+        HUMIDITY -> w.humidity?.toDouble()
+        CLOUDS -> w.clouds?.toDouble()
+        CHANCE -> w.chance?.toDouble()
+        RAIN -> w.mm
+        DEW -> w.dew
+        VISIBILITY -> w.visibilityM?.toDouble()
+        UV -> w.uv?.toDouble()
+    }
+
+    fun reading(slot:Slot,units:Units)=when(this) {
+        WIND,GUST -> units.windText(value(slot.w))
+        RAIN -> units.rainText(slot.w.mm)
+        DEW -> units.temp(slot.w.dew)?.let { "$it ${units.degrees}" } ?: "—"
+        else -> units.reading(metric,slot)
+    }
+
+    companion object {
+        const val LIMIT=2
+        fun decode(raw:String?)=raw.orEmpty().split(',').mapNotNull { key ->
+            entries.firstOrNull { it.name==key }
+        }.distinct().take(LIMIT)
+    }
+}
+
+internal fun GraphLayer.fractions(slots:List<Slot>,pairedWind:Boolean=false):List<Float?> {
+    val values=slots.map { value(it.w) }
+    val known=values.filterNotNull()
+    if(known.isEmpty()) return List(slots.size) { null }
+    val low=if(this==GraphLayer.PRESSURE || this==GraphLayer.DEW) known.min() else 0.0
+    val high=when(this) {
+        GraphLayer.HUMIDITY,GraphLayer.CLOUDS,GraphLayer.CHANCE -> 100.0
+        GraphLayer.WIND,GraphLayer.GUST -> if(pairedWind)
+            slots.maxOf { maxOf(it.w.speed ?: 0.0,it.w.gust ?: 0.0) } else known.max()
+        else -> known.max()
+    }
+    return values.map { v -> v?.let {
+        if(high==low) (if(this==GraphLayer.PRESSURE || this==GraphLayer.DEW) .5f else 0f)
+        else ((v-low)/(high-low)).toFloat().coerceIn(0f,1f)
+    } }
+}
+
 internal data class LightSection(val start:Float,val end:Float,val daylight:Boolean)
 
 // In hourly mode the tick is at the centre of the column. A daily column spans midnight to midnight.

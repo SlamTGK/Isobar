@@ -14,7 +14,7 @@ import kotlinx.coroutines.*
 import org.json.JSONObject
 
 private val strings=setOf("name","lat","lon","region","favorites","forecastModel","metric","appearance",
-    "features","order:h","order:d","widgets","rules","schedule","profile0","profile1","profile2")
+    "features","graphLayers","order:h","order:d","widgets","rules","schedule","profile0","profile1","profile2")
 private val integers=mapOf("mode" to Mode.entries.indices.toList(),"hours" to hourPeriods,"days" to dayPeriods,
     "step" to listOf(0,1,2,3,4,5,6,8,12))
 private val booleans=setOf("hourly","dark","alerts")
@@ -29,6 +29,7 @@ internal fun validSetting(key:String,value:String):Boolean {
         "metric" -> Metric.entries.any { it.name==value }
         "order:h","order:d" -> parseRows(value).joinToString("")==value
         "features" -> Features.decode(value).encode()==value
+        "graphLayers" -> GraphLayer.decode(value).joinToString(",")==value
         "appearance","profile0","profile1","profile2" -> matches(Appearance.decode(value).encode(),':',9)
         "rules" -> matches(Rules.decode(value).encode(),',',5)
         "widgets" -> matches(WidgetStyle.decode(value).encode(),':',4)

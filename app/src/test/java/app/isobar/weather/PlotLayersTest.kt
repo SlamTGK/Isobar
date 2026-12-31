@@ -8,6 +8,61 @@ import java.time.ZonedDateTime
 class PlotLayersTest {
     private val f=demo()
 
+    @Test fun fogInAnIntervalSurvivesNoonAndPrecipitation() {
+        val start=ZonedDateTime.parse("2026-12-31T00:00:00Z")
+        val hours=List(49) { i ->
+            f.now.copy(time=start.plusHours(i.toLong()),code=when(i) {
+                3 -> 45
+                12 -> 71
+                24 -> 48
+                else -> 0
+            },mm=if(i==12) 1.0 else 0.0)
+        }
+        val forecast=Forecast(hours.first(),hours)
+        val days=forecast.timeline(false,Mode.SINGLE,1,2)
+        assertEquals(71,days.first().w.code)
+        assertTrue(days.first().description().contains("туман"))
+        assertEquals(0,days.last().w.code)
+        assertTrue(days.last().fog)
+        assertEquals(listOf(false,true,false),forecast.timeline(true,Mode.MIX,2,6).map { it.fog })
+        assertTrue(Slot(hours[24]).fog)
+        assertFalse(Slot(hours.first().copy(visibilityM=200)).fog)
+    }
+
+    @Test fun strongWindUsesSpeedBeforeUnitConversionAndIgnoresGusts() {
+        assertTrue(f.now.copy(speed=15.0).strongWind)
+        assertFalse(f.now.copy(speed=14.99,gust=25.0).strongWind)
+        assertFalse(f.now.copy(speed=null,gust=20.0).strongWind)
+        val units=Units(wind=WindUnit.KMH)
+        val slot=Slot(f.now.copy(speed=15.0,gust=20.0))
+        assertEquals("54 км/ч",GraphLayer.WIND.reading(slot,units))
+        assertEquals("72 км/ч",GraphLayer.GUST.reading(slot,units))
+        assertEquals(listOf(.75f),GraphLayer.WIND.fractions(listOf(slot),pairedWind=true))
+        assertEquals(listOf(1f),GraphLayer.GUST.fractions(listOf(slot),pairedWind=true))
+    }
+
+    @Test fun overlayScalesKeepMissingPointsAndUseDifferentUnits() {
+        val slots=listOf(Slot(f.now.copy(pressureHpa=1000.0,speed=3.0,humidity=15)),
+            Slot(f.now.copy(pressureHpa=null,speed=0.0,humidity=null)),
+            Slot(f.now.copy(pressureHpa=1020.0,speed=6.0,humidity=60)))
+        assertEquals(listOf(0f,null,1f),GraphLayer.PRESSURE.fractions(slots))
+        assertEquals(listOf(.5f,0f,1f),GraphLayer.WIND.fractions(slots))
+        assertEquals(listOf(.15f,null,.6f),GraphLayer.HUMIDITY.fractions(slots))
+        assertEquals(listOf(.5f),GraphLayer.PRESSURE.fractions(slots.take(1)))
+        assertEquals(listOf(null),GraphLayer.PRESSURE.fractions(listOf(slots[1])))
+        assertEquals(listOf(0f),GraphLayer.WIND.fractions(listOf(slots[1])))
+    }
+
+    @Test fun layerPreferencesAreOptionalAndValidatedOnRestore() {
+        assertTrue(GraphLayer.decode(null).isEmpty())
+        assertEquals(listOf(GraphLayer.WIND,GraphLayer.PRESSURE),
+            GraphLayer.decode("WIND,OTHER,WIND,PRESSURE,GUST"))
+        assertTrue(validSetting("graphLayers","WIND,PRESSURE"))
+        assertTrue(validSetting("graphLayers",""))
+        assertFalse(validSetting("graphLayers","WIND,WIND"))
+        assertFalse(validSetting("graphLayers","WIND,HUMIDITY,GUST"))
+    }
+
     @Test fun repeatedTemperaturesUseTheMiddleUntilSelected() {
         val slots=List(5) { Slot(f.now) }
         val temps=listOf(-15,-15,-15,-14,-14)

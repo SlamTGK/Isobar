@@ -73,6 +73,7 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
     var backup by rememberSaveable { mutableStateOf(false) }
     var rules by remember { mutableStateOf(Rules.decode(prefs.getString("rules",null))) }
     var layer by rememberSaveable(model.selectedModel) { mutableStateOf<ForecastModel?>(null) }
+    var graphLayers by remember { mutableStateOf(GraphLayer.decode(prefs.getString("graphLayers",null))) }
     val independent=metric in listOf(Metric.MOON,Metric.LIGHT,Metric.CHANGE)
     val source=layer?.takeUnless { model.demoMode || it==model.selectedModel || past || independent }
     var second by remember(source,model.city.key,model.updated) { mutableStateOf<Forecast?>(null) }
@@ -282,8 +283,9 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                                     prefs.edit().putString("metric",it.name).apply()
                                 }
                             }
-                            if(metric!=Metric.TEMP || !hourly) Row(Modifier.fillMaxWidth().clickable { if(!settings) configure(SettingsPage.GRAPH) }
-                                .padding(horizontal=9.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically) {
+                            if(metric!=Metric.TEMP || !hourly) Row(Modifier.fillMaxWidth()
+                                .then(if(metric!=Metric.TEMP && !settings) Modifier.clickable { configure(SettingsPage.GRAPH) } else Modifier)
+                                .padding(horizontal=9.dp),verticalAlignment=Alignment.CenterVertically) {
                                  val heading=when(metric) {
                                     Metric.TEMP -> opt.mode.label
                                     Metric.PRESSURE -> "Давление у поверхности"
@@ -292,7 +294,13 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                                     Metric.RAIN -> "Осадки / вероятность"
                                     else -> metric.label
                                 }
-                                if(metric==Metric.WIND) {
+                                if(metric==Metric.TEMP && !settings) ModeMenu(opt.mode,Modifier.weight(1f)) { mode ->
+                                    if(mode!=options.mode) {
+                                        options=options.copy(mode=mode)
+                                        prefs.edit().putInt("mode",mode.ordinal).apply()
+                                        selection=""
+                                    }
+                                } else if(metric==Metric.WIND) {
                                     Row(Modifier.weight(1f)) {
                                         Text("Ветер  ",color=palette.main,fontSize=14.sp,fontWeight=FontWeight.SemiBold)
                                         Text("Порывы",color=palette.gust,
@@ -303,7 +311,7 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                                     metric!=Metric.TEMP -> units.reading(metric,current)
                                     !opt.on(2) || slots.all { it.w.mm==0.0 } -> units.degrees
                                     else -> "${units.degrees}  /  ${units.rainLabel}"
-                                },color=colors.onSurfaceVariant,fontSize=13.sp)
+                                },Modifier.padding(vertical=4.dp),color=colors.onSurfaceVariant,fontSize=13.sp)
                             }
                             if(hourly && !settings && Feature.HISTORY in f) {
                                 Row(verticalAlignment=Alignment.CenterVertically) {
@@ -312,6 +320,13 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                                 }
                             }
                             val plots=listOf(metric)+f.stacked.filter { it!=metric }
+                            val lines=remember(slots,graphLayers,metric,dark) {
+                                val tints=graphColors(dark)
+                                val paired=GraphLayer.WIND in graphLayers && GraphLayer.GUST in graphLayers
+                                graphLayers.mapIndexedNotNull { i,item ->
+                                    if(item.metric==metric) null else LayerLine(item,tints[i],item.fractions(slots,paired))
+                                }
+                            }
                             val base=model.selectedModel
                             val city=model.city
                             val showBand=Feature.BAND in f && Metric.TEMP in plots && !model.demoMode && !past
@@ -339,27 +354,6 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                                     (sun.minutes?.let { n -> "${n/60} ч ${n%60} мин" } ?: "—"),
                                     Modifier.padding(horizontal=9.dp,vertical=4.dp),fontSize=13.sp)
                             }
-                            @Composable fun ChartActions() {
-                                val canOverlay=!settings && !model.demoMode && !past && !wide && !independent
-                                if(!canOverlay && sources.isEmpty()) return
-                                Row(Modifier.fillMaxWidth().padding(horizontal=5.dp),
-                                    verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween) {
-                                    if(canOverlay) {
-                                        val caption=when {
-                                            source==null -> "Наложить прогноз"
-                                            failed -> "Нет связи"
-                                            second==null -> "Загрузка…"
-                                            overlay.none { it!=null && when(metric) {
-                                                Metric.RAIN -> it.w.mm!=null
-                                                else -> units.lines(metric,it).let { v -> v.first!=null || v.second!=null }
-                                            } } -> "Нет данных"
-                                            else -> "┄┄ ${source.label}"
-                                        }
-                                        OverlayButton(caption,source,layerColor,model.availableModels(features).filter { it!=base }) { layer=it }
-                                    }
-                                    if(sources.isNotEmpty()) SourceButton(sources[focus],slots[focus],base,personal,personalMode,units)
-                                }
-                            }
                             if(wide) Row(verticalAlignment=Alignment.CenterVertically) {
                                 Text("${current.w.format("dd.MM HH:mm")}  ·  ${units.reading(metric,current)}",
                                     Modifier.weight(1f),color=colors.primary)
@@ -381,10 +375,12 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                                 }
                                 if(m==Metric.CHANGE && revised.isNotEmpty()) Text("${base.label} · наибольший разброс версий за один час: ${units.reading(m,revised[focus])}",
                                     Modifier.padding(horizontal=9.dp),fontSize=13.sp)
+                                if(i==0 && slots.isNotEmpty()) LayerLegend(lines,slots[focus],units)
                                 Plot(if(m==Metric.CHANGE) revised else slots,index,opt,m,colors.onSurface,colors.onSurfaceVariant,palette.main,(expanded || wide) && !settings,
                                     if(m==Metric.CHANGE || (m==Metric.MOON || m==Metric.LIGHT) && !past) emptyList() else overlay,layerColor,
                                     if(!settings && !model.loading && !model.demoMode && scroll.value==0 && !wide)
                                         ({ model.refresh() }) else null,f,hourly,small=i>0,band=band,sources=sources,
+                                    layers=if(i==0) lines else emptyList(),
                                     zoom=if(!settings && !past && Feature.ZOOM in f) ({ direction ->
                                         val periods=if(hourly) hourPeriods else dayPeriods
                                         periods.getOrNull(periods.indexOf(period)+direction)?.let { setPeriod(it) }
@@ -392,7 +388,33 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                                     if(settings) previewSelection=slots[it].id() else selection=slots[it].id()
                                 }
                             }
-                            ChartActions()
+                            if(!settings && slots.isNotEmpty()) {
+                                var showOverlay by remember { mutableStateOf(false) }
+                                var showSources by remember { mutableStateOf(false) }
+                                val caption=when {
+                                    model.demoMode || past || independent -> null
+                                    source==null -> "Наложить"
+                                    failed -> "Нет связи"
+                                    second==null -> "Загрузка…"
+                                    overlay.none { it!=null && when(metric) {
+                                        Metric.RAIN -> it.w.mm!=null
+                                        else -> units.lines(metric,it).let { v -> v.first!=null || v.second!=null }
+                                    } } -> "Нет данных"
+                                    else -> source.label
+                                }
+                                ChartTools(model,f,metric,past,Metric.TEMP in plots,sources.getOrNull(focus),
+                                    source,caption,layerColor,graphLayers,toggleBand={
+                                        features=features.copy(enabled=features.enabled.flip(Feature.BAND))
+                                        prefs.edit().putString("features",features.encode()).apply()
+                                    },setLayers={
+                                        graphLayers=it
+                                        prefs.edit().putString("graphLayers",it.joinToString(",")).apply()
+                                    },openOverlay={showOverlay=true},openSources={showSources=true})
+                                if(showOverlay) OverlayDialog(source,model.availableModels(features).filter { it!=base },
+                                    {showOverlay=false}) { layer=it }
+                                if(showSources && sources.isNotEmpty()) SourceDialog(sources[focus],slots[focus],base,
+                                    personal,personalMode) { showSources=false }
+                            }
                         }
                     }
                 }
@@ -516,14 +538,9 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
 }
 
 @Composable
-private fun SourceButton(mix:ThermalSource,slot:Slot,base:ForecastModel,personal:PersonalResult?,personalMode:Int,units:Units) {
-    var open by remember { mutableStateOf(false) }
-    TextButton({open=true},contentPadding=PaddingValues(horizontal=4.dp)) {
-        Text("${units.degrees} · ${mix.models.sourceTitle()} ▾",fontSize=13.sp)
-    }
-    if(!open) return
+private fun SourceDialog(mix:ThermalSource,slot:Slot,base:ForecastModel,personal:PersonalResult?,personalMode:Int,close:()->Unit) {
     val info=origin(base,personal,slot,personalMode)
-    AlertDialog({open=false},title={Text("Источники температуры",fontSize=19.sp)},
+    AlertDialog(close,title={Text("Источники температуры",fontSize=19.sp)},
         text={Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
             Text(slot.w.format(if(slot.day) "d MMMM" else "d MMMM · HH:mm")+" · "+info.fullMode)
             Row {
@@ -547,27 +564,23 @@ private fun SourceButton(mix:ThermalSource,slot:Slot,base:ForecastModel,personal
                 if(more) Text((info.details+"\n"+info.context).trim())
             }
         }},
-        confirmButton={TextButton({open=false}) { Text("Закрыть") }})
+        confirmButton={TextButton(close) { Text("Закрыть") }})
 }
 
 @Composable
-private fun OverlayButton(caption:String,source:ForecastModel?,tint:Color,choices:List<ForecastModel>,
+private fun OverlayDialog(source:ForecastModel?,choices:List<ForecastModel>,close:()->Unit,
                           choose:(ForecastModel?)->Unit) {
-    var open by remember { mutableStateOf(false) }
-    TextButton({open=true},contentPadding=PaddingValues(horizontal=4.dp)) {
-        Text("$caption ▾",color=if(source==null) colors.primary else tint,fontSize=13.sp)
-    }
-    if(open) AlertDialog({open=false},title={ Text("Наложить прогноз") },
+    AlertDialog(close,title={ Text("Наложить прогноз") },
         text={Column(Modifier.verticalScroll(rememberScrollState())) {
             Text("Второй прогноз показан пунктиром. Основная модель сохранится.")
             choices.forEach { item ->
-                TextButton({ choose(if(source==item) null else item); open=false },Modifier.fillMaxWidth()) {
+                TextButton({ choose(if(source==item) null else item); close() },Modifier.fillMaxWidth()) {
                     Text(item.label+if(source==item) " ✓" else "")
                 }
             }
         }},
-        dismissButton={if(source!=null) TextButton({choose(null);open=false}) { Text("Убрать наложение") }},
-        confirmButton={TextButton({open=false}) { Text("Закрыть") }})
+        dismissButton={if(source!=null) TextButton({choose(null);close()}) { Text("Убрать наложение") }},
+        confirmButton={TextButton(close) { Text("Закрыть") }})
 }
 
 @Composable
@@ -607,7 +620,7 @@ internal fun Summary(slot: Slot, index: Int, data: Forecast, count: Int, expande
         val accent=colors.primary
         Row(Modifier.fillMaxWidth().clip(rounded).background(colors.surface).clickable { toggle() }
             .padding(horizontal=14.dp,vertical=8.dp),verticalAlignment=Alignment.CenterVertically) {
-            Canvas(Modifier.size(40.dp)) { symbol(w,center,size.width,slot.day,icons,accent) }
+            Canvas(Modifier.size(40.dp)) { symbol(w,center,size.width,slot.day,icons,accent,slot.fog) }
             Column(Modifier.weight(1f).padding(start=10.dp)) {
                 Text("$title  ▾",fontSize=13.sp,color=accent)
                 Text("${units.reading(Metric.TEMP,slot)}   ${w.direction.arrow()} ${units.windText(w.speed)}   ${units.rainText(w.mm)}",color=colors.onSurface)
@@ -636,11 +649,11 @@ internal fun Summary(slot: Slot, index: Int, data: Forecast, count: Int, expande
                     Text(units.temp(w.temp).deg(),color=colors.onSurface,fontSize=48.sp,fontWeight=FontWeight.Medium,letterSpacing=(-2).sp)
                     if(slot.day) Text("  /  ${units.temp(slot.night).deg()}",color=nightColor,fontSize=29.sp)
                 }
-                Text(if(slot.day) "День / ночь · ${w.code.description()}" else "${w.code.description()} · по ощущениям ${units.temp(w.feels).deg()}",
+                Text(if(slot.day) "День / ночь · ${slot.description()}" else "${slot.description()} · по ощущениям ${units.temp(w.feels).deg()}",
                     color=colors.onSurfaceVariant,fontSize=13.sp,lineHeight=16.sp)
             }
             val accent=colors.primary
-            Canvas(Modifier.size(76.dp)) { symbol(w,center,size.width,slot.day,icons,accent) }
+            Canvas(Modifier.size(76.dp)) { symbol(w,center,size.width,slot.day,icons,accent,slot.fog) }
         }
         val rain = units.rainText(w.mm)
         val chance = w.chance?.let { if(slot.span>1) " · макс. $it%" else " · $it%" }.orEmpty()

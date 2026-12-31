@@ -65,13 +65,24 @@ fun Modifier.verticalSwipe(down: (() -> Unit)?, up: (() -> Unit)? = null): Modif
     }
 }
 
-fun DrawScope.symbol(w: Weather, center: Offset, width: Float, daily: Boolean = false,icons:Int=0,accent:Color=Color.White) {
-    val code = w.code ?: return
+fun DrawScope.symbol(w: Weather, center: Offset, width: Float, daily: Boolean = false,icons:Int=0,
+                     accent:Color=Color.White,fog:Boolean=w.code.isFog()) {
+    val code = w.code ?: if(fog) 45 else return
     val s = width / 24f
     fun p(x: Float, y: Float) = center + Offset((x-12)*s, (y-12)*s)
     fun tint(normal:Long,pastel:Long)=when(icons) { 1 -> Color(pastel); 2 -> accent; else -> Color(normal) }
     val gold = tint(0xffffc663,0xffffa497)
     val cloud = tint(0xffa6c6e7,0xffac9edc)
+    if(fog) {
+        if(!code.isFog()) symbol(w,p(12f,9f),width*.76f,daily,icons,accent,false)
+        val y=if(code.isFog()) 6f else 19f
+        val gap=if(code.isFog()) 6f else 3.5f
+        repeat(if(code.isFog()) 3 else 2) { i ->
+            val x=if(i==1) 6f else 3f
+            drawLine(cloud,p(x,y+i*gap),p(x+15,y+i*gap),s*if(code.isFog()) 2.6f else 1.7f,StrokeCap.Round)
+        }
+        return
+    }
     if (code < 3) {
         val origin = if (code == 0) center else p(9f,9f)
         if (!daily && (if(w.sun!=null) w.isNight() else w.time.hour !in 7..18)) {
@@ -95,7 +106,6 @@ fun DrawScope.symbol(w: Weather, center: Offset, width: Float, daily: Boolean = 
         if (code >= 45) repeat(3) {
             val x = 7f+it*5
             when (code) {
-                45,48 -> drawLine(cloud,p(5f,19f),p(20f,19f),s)
                 in 71..77,85,86 -> drawCircle(cloud,1.4f*s,p(x,20f))
                 else -> drawLine(if (code in 95..99) gold else tint(0xff409efa,0xff62babb),
                     p(x,18f),p(x-1,21f),1.6f*s,StrokeCap.Round)
@@ -112,11 +122,14 @@ fun Options.plotRows(metric: Metric) = order.filter {
     }
 }
 
+internal data class LayerLine(val layer:GraphLayer,val color:Color,val points:List<Float?>)
+
 @Composable
 internal fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Metric, ink: Color, faint: Color,
          accent: Color, compact: Boolean, overlay: List<Slot?>, overlayColor: Color,
          refresh: (() -> Unit)?, features:Features, hourly:Boolean, small:Boolean=false,
          band:List<Band> = emptyList(),sources:List<ThermalSource> = emptyList(),
+         layers:List<LayerLine> = emptyList(),
          zoom:((Int)->Unit)?=null,choose: (Int) -> Unit) {
     if (slots.isEmpty()) return
     val rows = if(small) emptyList() else options.plotRows(metric)
@@ -152,9 +165,11 @@ internal fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Me
     }
     val nextChoose by rememberUpdatedState(choose)
     val nextZoom by rememberUpdatedState(zoom)
+    // Make room for the legends without shrinking an already compact graph.
+    val legends=(if(layers.isEmpty()) 0 else 1)+(if(ranges.isEmpty()) 0 else 1)
     val reduction = if(small) (if(metric in features.tall) 70 else 114) else
-        (if (compact) 85 else if (bars) 63 else 38) - style.height
-    val rowHeight = if(compact || bars) 30 else 33
+        (if (compact) 85 else if (bars) 63 else 38+legends*14) - style.height
+    val rowHeight = if(compact || bars || legends>0) 30 else 33
     val axisSaving=if(shortHours) 12 else 0
     Canvas(Modifier.fillMaxWidth().height((275 - reduction - axisSaving + rows.size*rowHeight + if (rain) 60 else 0).dp)
         .verticalSwipe(refresh).pointerInput(n) {
@@ -343,6 +358,20 @@ internal fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Me
             series(single,if(dashed) tint else accent,dashed)
             series(nights,if(dashed) tint.copy(alpha=.6f) else secondary,dashed)
         }
+        layers.forEach { layer ->
+            val path=Path()
+            var last:Offset?=null
+            layer.points.forEachIndexed { i,fraction ->
+                val pt=fraction?.let { Offset(cx(i),bottom-(.06f+.88f*it)*(bottom-top)) }
+                val prev=last
+                if(pt!=null) {
+                    if(prev==null) path.moveTo(pt.x,pt.y) else path.connect(prev,pt)
+                    drawCircle(layer.color,if(i==selected || (selected<0 && i==0)) 3.3f*d else 1.6f*d,pt)
+                }
+                last=pt
+            }
+            drawPath(path,layer.color,alpha=.88f,style=Stroke(1.5f*d,cap=StrokeCap.Round,join=StrokeJoin.Round))
+        }
         if(!bars) {
             curves(values,false)
             if(feels.isNotEmpty()) curves(feels,true,palette.gust)
@@ -426,9 +455,20 @@ internal fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Me
             rows.forEachIndexed { j, row ->
                 val yy = rowTop+(j+.5f)*rowHeight*d
                 when (row) {
-                    3 -> symbol(w, Offset(x,yy), min(cell*.94f,26*d),slot.day,style.icons,palette.main)
+                    3 -> symbol(w, Offset(x,yy), min(cell*.94f,26*d),slot.day,style.icons,palette.main,slot.fog)
                     4 -> {
-                        text(w.direction.arrow(),x,yy-7*d,color,15f)
+                        if(w.strongWind && w.direction!=null) {
+                            val origin=Offset(x,yy-7*d)
+                            val scale=min(d,cell/18)
+                            val tint=if(dark) Color(0xffffba65) else Color(0xffaa4800)
+                            rotate(w.direction.toFloat(),origin) {
+                                for(side in listOf(-1,1)) {
+                                    val tip=origin+Offset(side*3.2f,5f)*scale
+                                    for(tail in listOf(Offset(0f,-10f),Offset(-2.3f,-3f),Offset(2.3f,-3f)))
+                                        drawLine(tint,tip,tip+tail*scale,1.55f*scale,StrokeCap.Round)
+                                }
+                            }
+                        } else text(w.direction.arrow(),x,yy-7*d,color,15f)
                         text(units.speed(w.speed).number(),x,yy+7*d,color,12f)
                     }
                     else -> {
