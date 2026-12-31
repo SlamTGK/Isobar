@@ -122,10 +122,10 @@ class PlotLayersTest {
         val slots=f.timeline(false,Mode.SINGLE,1,5)
         val warm=f.copy(hours=f.hours.map { it.copy(temp=it.temp?.plus(4)) })
         val partial=warm.copy(hours=warm.hours.filter { it.time.hour in 6..17 })
-        val band=slots.corridor(listOf(f,partial),f.now,false,Mode.SINGLE,1,5,Units())
+        val band=slots.corridor(listOf(f,partial),f.now,Units())
         assertEquals(4,band.first().main!!.run { high-low })
         assertNull(band.first().night)
-        assertTrue(slots.corridor(listOf(f),f.now,false,Mode.SINGLE,1,5,Units()).all { it.main==null })
+        assertTrue(slots.corridor(listOf(f),f.now,Units()).all { it.main==null })
     }
 
     @Test fun revisionsCompareOnlyDistinctIssuesForSameTarget() {

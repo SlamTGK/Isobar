@@ -134,18 +134,27 @@ internal fun Slot.withVariation(values:Map<Long,Double>):Slot {
     return copy(variation=(0 until span).mapNotNull { values[start.toEpochSecond()+it*3600L] }.maxOrNull())
 }
 
-internal data class Spread(val low:Int,val high:Int,val count:Int) {
+internal const val WIDE_SPREAD=5.0
+internal data class Spread(val low:Int,val high:Int,val count:Int,val wide:Boolean) {
     fun label()="${low.deg()}…${high.deg()} ($count)"
 }
 internal data class Band(val main:Spread?,val night:Spread?)
-internal fun List<Slot>.corridor(reports:List<Forecast>,now:Weather,hourly:Boolean,mode:Mode,
-                                step:Int,period:Int,units:Units):List<Band> {
-    fun range(values:List<Double>)=if(values.size<2) null else
-        Spread(units.temp(values.min())!!,units.temp(values.max())!!,values.size)
-    val aligned=reports.map { r ->
-        val line=align(r.timeline(hourly,mode,step,period))
-        mapIndexed { i,s -> if(s.w===now) r.atCurrent(now.time)?.let { Slot(it) } else line[i] }
+// Match the displayed calendar date or exact interval, even when an older report
+// starts on a different day or a model's first displayed hour has shifted.
+internal fun List<Slot>.alignedForecast(report:Forecast,now:Weather,previous:Boolean=false)=map { slot ->
+    val t=slot.w.time
+    when {
+        slot.day -> report.daySlot(t.toLocalDate())
+        slot.w!==now -> report.atHour(t,slot.span)
+        previous && t.toInstant()!=report.now.time.toInstant() -> report.temperatureAt(t)?.let { Slot(it) }
+        else -> report.atCurrent(t)?.let { Slot(it) }
     }
+}
+
+internal fun List<Slot>.corridor(reports:List<Forecast>,now:Weather,units:Units):List<Band> {
+    fun range(values:List<Double>)=if(values.size<2) null else
+        Spread(units.temp(values.min())!!,units.temp(values.max())!!,values.size,values.max()-values.min()>WIDE_SPREAD)
+    val aligned=reports.map { alignedForecast(it,now) }
     return indices.map { i ->
         Band(range(aligned.mapNotNull { it[i]?.w?.temp }),range(aligned.mapNotNull { it[i]?.night }))
     }

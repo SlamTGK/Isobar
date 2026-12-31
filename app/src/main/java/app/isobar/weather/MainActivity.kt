@@ -21,6 +21,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.*
 import java.time.Instant
+import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
 class MainActivity : ComponentActivity() {
@@ -47,7 +48,12 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
     var savedDark by rememberSaveable { mutableStateOf(prefs.getBoolean("dark",true)) }
     var draftDark by rememberSaveable { mutableStateOf(savedDark) }
     var draftDemo by rememberSaveable { mutableStateOf(model.demoMode) }
-    var hourly by rememberSaveable { mutableStateOf(prefs.getBoolean("hourly",false)) }
+    var regularHourly by rememberSaveable { mutableStateOf(prefs.getBoolean("hourly",false)) }
+    var dayKey by rememberSaveable(model.city.key,model.demoMode) { mutableStateOf("") }
+    val date=dayKey.takeIf { it.isNotEmpty() }?.let(LocalDate::parse)
+    val fixedDay=date!=null
+    var eachHour by rememberSaveable { mutableStateOf(false) }
+    val hourly=regularHourly || fixedDay
     var hours by rememberSaveable { mutableIntStateOf(prefs.getInt("hours",24)) }
     var days by rememberSaveable { mutableIntStateOf(prefs.getInt("days",15)) }
     var periodsOpen by remember { mutableStateOf(false) }
@@ -64,7 +70,7 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
     var draftMetric by remember { mutableStateOf(chosen) }
     val f=if(settings) nextFeatures else features
     val metric=(if(settings) draftMetric else chosen).takeIf { it in f.tabs } ?: Metric.TEMP
-    val past=hourly && history && Feature.HISTORY in f && !settings
+    val past=regularHourly && history && Feature.HISTORY in f && !settings
     var search by rememberSaveable { mutableStateOf(false) }
     var compare by rememberSaveable { mutableStateOf(false) }
     var alerts by rememberSaveable { mutableStateOf(openWarnings) }
@@ -133,23 +139,38 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
             val wide=Feature.WIDE in f && maxWidth>maxHeight && !settings && !leaveWide && data!=null
             BackHandler(wide) { leaveWide=true }
             val narrow=maxWidth<365.dp
-            val step = hourStep(if(past) 24 else hours,opt.step,maxWidth < 340.dp)
-            val period = if(hourly) hours else days
-            val slots = remember(data,hourly,opt.mode,step,period,past) {
-                if(past) data?.today(step).orEmpty() else data?.timeline(hourly,opt.mode,step,period).orEmpty()
+            val step = if(fixedDay && eachHour) 1 else hourStep(if(past || fixedDay) 24 else hours,opt.step,maxWidth < 340.dp)
+            val period = if(fixedDay) 24 else if(hourly) hours else days
+            val slots = remember(data,hourly,opt.mode,step,period,past,date) {
+                when {
+                    date!=null -> data?.hoursOn(date,step)
+                    past -> data?.today(step)
+                    else -> data?.timeline(hourly,opt.mode,step,period)
+                }.orEmpty()
             }
-            val overlay=remember(slots,second,hourly,opt.mode,step,period,past) {
+            val overlay=remember(slots,second,data,past) {
                 if(past) slots.map { data?.previous(it) }
-                else second?.let { slots.align(it.timeline(hourly,opt.mode,step,period)) }.orEmpty()
+                else if(data!=null) second?.let { slots.alignedForecast(it,data.now) }.orEmpty() else emptyList()
             }
             val layerColor=if(dark) Color(0xbaffaddb) else Color(0xba99215f)
             fun Slot.id() = if(day) w.time.toLocalDate().toString() else w.time.toInstant().toString()
             val selected=if(settings) previewSelection else selection
             val index = slots.indexOfFirst { it.id()==selected || (selected.isEmpty() && it.w==data?.now) }
+                .let { if(it<0 && fixedDay && slots.isNotEmpty()) 0 else it }
             val current = slots.getOrNull(index) ?: data?.let { Slot(it.now) }
             val provider=remember(personal,current,model.selectedModel,personalMode) { origin(model.selectedModel,personal,current,personalMode) }
             val scroll = rememberScrollState()
             val scope = rememberCoroutineScope()
+            fun toDays() {
+                selection=dayKey
+                dayKey=""
+                periodsOpen=false
+                scope.launch { scroll.scrollTo(0) }
+            }
+            BackHandler(fixedDay && !settings && !periodsOpen) { toDays() }
+            LaunchedEffect(date,data,step) {
+                if(fixedDay && data!=null && slots.isEmpty()) toDays()
+            }
             fun close() { settings=false; scope.launch { scroll.scrollTo(0) } }
             fun go(target:SettingsPage) {
                 page=target
@@ -165,7 +186,13 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
             val showTabs = !settings && data!=null && !wide
             fun setPeriod(value:Int) {
                 if(hourly) hours=value else days=value
-                prefs.edit().putInt(if(hourly) "hours" else "days",value).apply()
+                val edit=prefs.edit().putInt(if(hourly) "hours" else "days",value)
+                if(fixedDay) {
+                    dayKey=""
+                    regularHourly=true
+                    edit.putBoolean("hourly",true)
+                }
+                edit.apply()
                 periodsOpen=false; history=false; selection=""
                 scope.launch { scroll.scrollTo(0) }
             }
@@ -260,11 +287,14 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                         Box(header.then(swipe)) {
                             Summary(current,index,data,slots.size,expanded,units,palette.night,opt.style.icons,Feature.COMPACT in f,
                                 snapshot?.site.takeUnless { past },{ expanded=!expanded }) { i ->
-                                selection=slots.getOrNull(i)?.id().orEmpty()
+                                if(i<0 && fixedDay) {
+                                    dayKey=""
+                                    selection=""
+                                } else selection=slots.getOrNull(i)?.id().orEmpty()
                             }
                         }
                         if(!model.demoMode && !past && Feature.ACCURACY in f) {
-                            if(Feature.AGREEMENT in f) Agreement(model,current.takeUnless { it.w===data.now },hourly,opt.mode,step,period,units)
+                            if(Feature.AGREEMENT in f) Agreement(model,current.takeUnless { it.w===data.now },hourly,opt.mode,step,period,units,fixedDay)
                             if(Feature.QUICK in f && current.w===data.now) {
                                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                                     Text("Погода совпадает?",Modifier.weight(1f),fontSize=14.sp)
@@ -273,7 +303,7 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                                 }
                             }
                         }
-                        if(Feature.BRIEF in f && !past) BriefCard(data,units,model.previousReport.takeUnless { model.demoMode },second.takeIf { source!=null })
+                        if(Feature.BRIEF in f && !past && !fixedDay) BriefCard(data,units,model.previousReport?.forecast.takeUnless { model.demoMode },second.takeIf { source!=null })
                     }
                     Surface(shape=rounded,color=colors.surface) {
                         Column(Modifier.padding(horizontal=5.dp,vertical=10.dp)) {
@@ -313,7 +343,15 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                                     else -> "${units.degrees}  /  ${units.rainLabel}"
                                 },Modifier.padding(vertical=4.dp),color=colors.onSurfaceVariant,fontSize=13.sp)
                             }
-                            if(hourly && !settings && Feature.HISTORY in f) {
+                            if(date!=null && !settings) {
+                                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                                    TextButton({toDays()}) { Text("‹ К дням") }
+                                    Text(date.format(DateTimeFormatter.ofPattern("EE, d MMM",ru)),
+                                        Modifier.weight(1f),fontWeight=FontWeight.SemiBold,fontSize=14.sp)
+                                    TextButton({eachHour=!eachHour}) { Text(if(eachHour) "Обычный шаг" else "Каждый час") }
+                                }
+                            }
+                            if(regularHourly && !settings && Feature.HISTORY in f) {
                                 Row(verticalAlignment=Alignment.CenterVertically) {
                                     TextButton({history=!history; selection=""}) { Text(if(past) "К прогнозу" else "Сегодня и вчера") }
                                     if(past) Text("┄ Вчера · "+(overlay.getOrNull(index)?.let { units.reading(metric,it) } ?: "выберите час"),color=layerColor,fontSize=13.sp)
@@ -329,14 +367,29 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                             }
                             val base=model.selectedModel
                             val city=model.city
-                            val showBand=Feature.BAND in f && Metric.TEMP in plots && !model.demoMode && !past
-                            if(showBand && !settings) LaunchedEffect(city,model.updated,model.loading,features) {
+                            val liveTemp=Metric.TEMP in plots && !model.demoMode && !past
+                            val compareTemps=liveTemp && (Feature.BAND in f || Feature.DISAGREEMENT in f)
+                            if(compareTemps && !settings) LaunchedEffect(city,model.updated,model.loading,Feature.MODELS in f) {
                                 if(!model.loading) model.compare()
                             }
-                            val band=if(showBand) remember(slots,model.reports,f,units,hourly,opt.mode,step,period) {
+                            val ranges=if(compareTemps) remember(slots,model.reports,f,units,data) {
                                 slots.corridor(model.availableModels(f).mapNotNull { model.reports[it]?.takeIf { r -> r.fresh() }?.forecast },
-                                    data.now,hourly,opt.mode,step,period,units)
+                                    data.now,units)
                             } else emptyList()
+                            val band=if(Feature.BAND in f) ranges else emptyList()
+                            val showPrevious=liveTemp && Feature.PREVIOUS in f
+                            val old=model.previousReport.takeIf { showPrevious }
+                            val previous=remember(data,slots,old) {
+                                old?.let { slots.alignedForecast(it.forecast,data.now,previous=true) }.orEmpty()
+                            }
+                            val marks=remember(data,slots,f,rules,ranges,plots,past) {
+                                if(!past && Metric.TEMP in plots && (Feature.HAZARDS in f || Feature.REFREEZE in f ||
+                                    Feature.DISAGREEMENT in f && ranges.isNotEmpty()))
+                                    data.chartMarks(slots,rules,f,ranges).takeIf { list ->
+                                        list.any { it.active } || list.any { it.spread!=null && it.spread.main==null && it.spread.night==null }
+                                    }.orEmpty()
+                                else emptyList()
+                            }
                             val sources=if(Feature.SOURCE_ROW in f && !model.demoMode && Metric.TEMP in plots)
                                 remember(slots,personal,base) { slots.map { it.thermalSource(base,personal) } } else emptyList()
                             val revised=if(Metric.CHANGE in plots && !model.demoMode && slots.isNotEmpty()) key(city,base,slots,model.personalRevision) {
@@ -373,6 +426,16 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                                     Text("Модели · "+listOfNotNull(b.main?.label(),b.night?.let { "ночь ${it.label()}" })
                                         .joinToString(" · ").ifEmpty { "нужно два прогноза" },Modifier.padding(horizontal=9.dp),fontSize=13.sp)
                                 }
+                                if(m==Metric.TEMP && showPrevious) {
+                                    val caption=if(old==null) "Предыдущий прогноз · обновите ${base.label}" else {
+                                        val stamp=Instant.ofEpochMilli(old.stamp).atZone(data.now.time.zone)
+                                            .format(DateTimeFormatter.ofPattern("dd.MM HH:mm"))
+                                        val reading=previous.getOrNull(focus)?.let { units.reading(m,it) } ?: "—"
+                                        "┈ ${base.label} ранее · $stamp · $reading"
+                                    }
+                                    Text(caption,Modifier.padding(horizontal=9.dp),color=colors.onSurfaceVariant,fontSize=12.sp,lineHeight=16.sp)
+                                }
+                                if(m==Metric.TEMP && marks.isNotEmpty()) MarkLegend(slots[focus],marks[focus],units,dark)
                                 if(m==Metric.CHANGE && revised.isNotEmpty()) Text("${base.label} · наибольший разброс версий за один час: ${units.reading(m,revised[focus])}",
                                     Modifier.padding(horizontal=9.dp),fontSize=13.sp)
                                 if(i==0 && slots.isNotEmpty()) LayerLegend(lines,slots[focus],units)
@@ -381,9 +444,21 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                                     if(!settings && !model.loading && !model.demoMode && scroll.value==0 && !wide)
                                         ({ model.refresh() }) else null,f,hourly,small=i>0,band=band,sources=sources,
                                     layers=if(i==0) lines else emptyList(),
+                                    previous=if(m==Metric.TEMP) previous else emptyList(),
+                                    marks=if(m==Metric.TEMP) marks else emptyList(),
+                                    openDay=if(!settings && !hourly) ({ pos ->
+                                        dayKey=slots[pos].id()
+                                        eachHour=false
+                                        selection=""
+                                        history=false
+                                        periodsOpen=false
+                                        scope.launch { scroll.scrollTo(0) }
+                                    }) else null,
                                     zoom=if(!settings && !past && Feature.ZOOM in f) ({ direction ->
-                                        val periods=if(hourly) hourPeriods else dayPeriods
-                                        periods.getOrNull(periods.indexOf(period)+direction)?.let { setPeriod(it) }
+                                        if(fixedDay) eachHour=direction<0 else {
+                                            val periods=if(hourly) hourPeriods else dayPeriods
+                                            periods.getOrNull(periods.indexOf(period)+direction)?.let { setPeriod(it) }
+                                        }
                                     }) else null) {
                                     if(settings) previewSelection=slots[it].id() else selection=slots[it].id()
                                 }
@@ -403,8 +478,8 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                                     else -> source.label
                                 }
                                 ChartTools(model,f,metric,past,Metric.TEMP in plots,sources.getOrNull(focus),
-                                    source,caption,layerColor,graphLayers,toggleBand={
-                                        features=features.copy(enabled=features.enabled.flip(Feature.BAND))
+                                    source,caption,layerColor,graphLayers,toggleFeature={
+                                        features=features.copy(enabled=features.enabled.flip(it))
                                         prefs.edit().putString("features",features.encode()).apply()
                                     },setLayers={
                                         graphLayers=it
@@ -473,7 +548,7 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                 if(accuracyEnabled) AccuracyPanel(model,units,personal,accuracyTab,
                     if(confirm && accuracyTab==1) data?.now else null) { accuracyTab=-1;confirm=false }
             }
-            if(compare) CompareDialog(model,current?.takeUnless { it.w===data?.now },hourly,opt.mode,step,period,units,provider,{compare=false}) {
+            if(compare) CompareDialog(model,current?.takeUnless { it.w===data?.now },hourly,opt.mode,step,period,units,provider,fixedDay,{compare=false}) {
                 compare=false
                 if(it!=model.selectedModel || model.data==null) model.refresh(mode=it)
             }
@@ -500,18 +575,20 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                         }
                     }
                     Row(Modifier.fillMaxWidth()) {
-                        val hourTitle = if(hours==24 || hours==72) "$hours часа" else "$hours часов"
+                        val hourTitle = date?.format(DateTimeFormatter.ofPattern("d MMMM",ru))
+                            ?: if(hours==24 || hours==72) "$hours часа" else "$hours часов"
                          listOf(if(past) "Сегодня" else hourTitle,"$days дней").forEachIndexed { i,title ->
                             val active = hourly == (i==0)
                             Box(Modifier.weight(1f).clip(rounded).background(if(active) colors.primary else Color.Transparent)
                                 .clickable {
                                     if(active) periodsOpen=!periodsOpen
+                                    else if(fixedDay) toDays()
                                     else {
-                                         hourly=i==0
-                                         history=false
+                                        regularHourly=i==0
+                                        history=false
                                         periodsOpen=false
                                         selection=""
-                                        prefs.edit().putBoolean("hourly",hourly).apply()
+                                        prefs.edit().putBoolean("hourly",regularHourly).apply()
                                         scope.launch { scroll.scrollTo(0) }
                                     }
                                 }.height(48.dp),contentAlignment=Alignment.Center) {

@@ -130,6 +130,8 @@ internal fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Me
          refresh: (() -> Unit)?, features:Features, hourly:Boolean, small:Boolean=false,
          band:List<Band> = emptyList(),sources:List<ThermalSource> = emptyList(),
          layers:List<LayerLine> = emptyList(),
+         previous:List<Slot?> = emptyList(),marks:List<ChartMarks> = emptyList(),
+         openDay:((Int)->Unit)?=null,
          zoom:((Int)->Unit)?=null,choose: (Int) -> Unit) {
     if (slots.isEmpty()) return
     val rows = if(small) emptyList() else options.plotRows(metric)
@@ -142,13 +144,23 @@ internal fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Me
     val units=style.units
     val values = remember(slots,metric,units) { slots.map { units.lines(metric,it) } }
     val extra = remember(overlay,metric,units) { overlay.map { s -> s?.let { units.lines(metric,it) } ?: (null to null) } }
+    val old=remember(previous,units) { previous.map { it?.let { s -> units.lines(Metric.TEMP,s) } ?: (null to null) } }
     val feels=remember(slots,temperature,units,features) {
         if(temperature && Feature.FEELS in features) slots.map { units.temp(it.w.feels) to units.temp(it.feelsNight) }
         else emptyList()
     }
     val ranges=if(temperature) band else emptyList()
-    val numbers=remember(values,extra,feels,ranges) { (values+extra+feels).flatMap { listOfNotNull(it.first,it.second) }+
-        ranges.flatMap { listOfNotNull(it.main?.low,it.main?.high,it.night?.low,it.night?.high) } }
+    val freezing=units.temp(0.0)!!
+    val spells=remember(marks) {
+        marks.flatMap { it.thaws }.distinct().map { spell ->
+            marks.indexOfFirst { spell in it.thaws }..marks.indexOfLast { spell in it.thaws }
+        }.distinct()
+    }
+    val numbers=remember(values,extra,feels,ranges,old,spells,freezing) {
+        val samples=(values+extra+feels+old).flatMap { listOfNotNull(it.first,it.second) }+
+            ranges.flatMap { listOfNotNull(it.main?.low,it.main?.high,it.night?.low,it.night?.high) }
+        if(spells.isNotEmpty() && samples.isNotEmpty()) samples+freezing else samples
+    }
     val light=if(hourly && (Feature.NIGHT in features || Feature.SUN_ROW in features))
         remember(slots) { slots.map { it.lightSections() } } else emptyList()
     val grouped=if(temperature && Feature.GROUP_TEMP in features) remember(slots,values,selected,features) {
@@ -165,17 +177,24 @@ internal fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Me
     }
     val nextChoose by rememberUpdatedState(choose)
     val nextZoom by rememberUpdatedState(zoom)
+    val nextDay by rememberUpdatedState(openDay)
+    val markRows=marks.maxOfOrNull { (it.symbols.size+1)/2 } ?: 0
+    val markHeight=if(markRows>0) 4+markRows*11 else 0
     // Make room for the legends without shrinking an already compact graph.
-    val legends=(if(layers.isEmpty()) 0 else 1)+(if(ranges.isEmpty()) 0 else 1)
+    val legends=listOf(layers,ranges,old,marks).count { it.isNotEmpty() }
     val reduction = if(small) (if(metric in features.tall) 70 else 114) else
-        (if (compact) 85 else if (bars) 63 else 38+legends*14) - style.height
+        (if (compact) 85 else if (bars) 63 else 38+min(legends,3)*14) - style.height
     val rowHeight = if(compact || bars || legends>0) 30 else 33
     val axisSaving=if(shortHours) 12 else 0
-    Canvas(Modifier.fillMaxWidth().height((275 - reduction - axisSaving + rows.size*rowHeight + if (rain) 60 else 0).dp)
-        .verticalSwipe(refresh).pointerInput(n) {
+    Canvas(Modifier.fillMaxWidth().height((275 - reduction - axisSaving + markHeight + rows.size*rowHeight + if (rain) 60 else 0).dp)
+        .verticalSwipe(refresh).pointerInput(slots,openDay!=null) {
+            var lastTap=-1
+            var lastUp=0L
             awaitEachGesture {
                 val down = awaitFirstDown()
-                fun select(x: Float) = nextChoose((x*n/size.width).toInt().coerceIn(0,n-1))
+                fun column(x: Float) = (x*n/size.width).toInt().coerceIn(0,n-1)
+                val tapped=lastTap
+                lastTap=-1
                 var locked = false
                 var scale=1f
                 var pinch=false
@@ -195,8 +214,20 @@ internal fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Me
                     val distance = change.position-down.position
                     if (!locked && abs(distance.y)>viewConfiguration.touchSlop && abs(distance.y)>abs(distance.x)) break
                     if (abs(distance.x)>viewConfiguration.touchSlop) locked = true
-                    if (locked) { change.consume(); select(change.position.x) }
-                    else if (!change.pressed && !change.isConsumed) select(change.position.x)
+                    if (locked) { change.consume(); nextChoose(column(change.position.x)) }
+                    else if (!change.pressed && !change.isConsumed) {
+                        val i=column(change.position.x)
+                        val delay=down.uptimeMillis-lastUp
+                        val quick=change.uptimeMillis-down.uptimeMillis<viewConfiguration.longPressTimeoutMillis
+                        if(quick && nextDay!=null && slots[i].day && i==tapped &&
+                            delay in viewConfiguration.doubleTapMinTimeMillis..viewConfiguration.doubleTapTimeoutMillis) {
+                            nextDay?.invoke(i)
+                        } else {
+                            nextChoose(i)
+                            // The summary above can resize after a tap. Match by day, not local Y.
+                            if(quick) { lastTap=i; lastUp=change.uptimeMillis }
+                        }
+                    }
                     if(!change.pressed) break
                 } while (true)
             }
@@ -261,7 +292,14 @@ internal fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Me
             val yy = top+(bottom-top)*it/3
             drawLine(line,Offset(0f,yy),Offset(size.width,yy),.6f*d)
         }
-        val freezing=units.temp(0.0)!!
+        if(numbers.isNotEmpty()) spells.forEach { span ->
+            val yy=y(freezing)
+            val left=Offset(span.first*cell,yy)
+            val right=Offset((span.last+1)*cell,yy)
+            val gradient=Brush.horizontalGradient(listOf(Color(0xffffaf45),Color(0xff42bfff)),left.x,right.x)
+            drawRect(gradient,Offset(left.x,top),Size(right.x-left.x,bottom-top),alpha=.12f)
+            drawLine(gradient,left,right,5*d,alpha=.68f)
+        }
         if (temperature && Feature.ZERO in features && freezing in low..high && numbers.isNotEmpty()) drawLine(faint, Offset(0f,y(freezing)),Offset(size.width,y(freezing)),d,
             pathEffect=PathEffect.dashPathEffect(floatArrayOf(4*d,5*d)))
         val palette=style.colors(ink.luminance()>.5f)
@@ -313,7 +351,7 @@ internal fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Me
         val maxValue=primary.maxOrNull()
         val minValue=primary.minOrNull()
         val shade=Brush.verticalGradient(listOf(accent.copy(alpha=.19f),Color.Transparent),top,bottom)
-        fun series(points: List<Offset?>, color: Color, dashed: Boolean) {
+        fun series(points: List<Offset?>, color: Color, dashed: Boolean,history:Boolean) {
             val path = Path()
             var prev: Offset? = null
             for (pt in points) {
@@ -343,9 +381,13 @@ internal fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Me
             }
             val brush=if(!dashed && thermal) Brush.verticalGradient((0..64).map { heat(high-(high-low)*it/64f) },top,bottom) else SolidColor(color)
             drawPath(path,brush,style=Stroke(if(dashed) 1.5f*d else style.stroke*d,cap=StrokeCap.Round,join=StrokeJoin.Round,
-                pathEffect=if(dashed) PathEffect.dashPathEffect(floatArrayOf(4*d,4*d)) else null))
+                pathEffect=when {
+                    history -> PathEffect.dashPathEffect(floatArrayOf(d,3*d))
+                    dashed -> PathEffect.dashPathEffect(floatArrayOf(4*d,4*d))
+                    else -> null
+                }))
         }
-        fun curves(data: List<Pair<Int?,Int?>>, dashed: Boolean, tint:Color=overlayColor) {
+        fun curves(data: List<Pair<Int?,Int?>>, dashed: Boolean, tint:Color=overlayColor,history:Boolean=false) {
             val single = mutableListOf<Offset?>()
             val nights = mutableListOf<Offset?>()
             data.forEachIndexed { i, (main,other) ->
@@ -355,24 +397,27 @@ internal fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Me
                 if (dayPair || metric==Metric.WIND)
                     (if (double || !temperature) nights else single).add(other?.let { Offset(cx(i)+shift,y(it)) })
             }
-            series(single,if(dashed) tint else accent,dashed)
-            series(nights,if(dashed) tint.copy(alpha=.6f) else secondary,dashed)
+            series(single,if(dashed) tint else accent,dashed,history)
+            series(nights,if(dashed) tint.copy(alpha=tint.alpha*.8f) else secondary,dashed,history)
         }
         layers.forEach { layer ->
             val path=Path()
+            val muted=layer.color.copy(alpha=if(dark) .54f else .61f)
             var last:Offset?=null
             layer.points.forEachIndexed { i,fraction ->
                 val pt=fraction?.let { Offset(cx(i),bottom-(.06f+.88f*it)*(bottom-top)) }
                 val prev=last
                 if(pt!=null) {
                     if(prev==null) path.moveTo(pt.x,pt.y) else path.connect(prev,pt)
-                    drawCircle(layer.color,if(i==selected || (selected<0 && i==0)) 3.3f*d else 1.6f*d,pt)
+                    if(i==selected || (selected<0 && i==0)) drawCircle(layer.color,3*d,pt)
+                    else if(prev==null || layer.points.getOrNull(i+1)==null) drawCircle(muted,1.4f*d,pt)
                 }
                 last=pt
             }
-            drawPath(path,layer.color,alpha=.88f,style=Stroke(1.5f*d,cap=StrokeCap.Round,join=StrokeJoin.Round))
+            drawPath(path,muted,style=Stroke(min(1.3f,style.stroke.toFloat())*d,cap=StrokeCap.Round,join=StrokeJoin.Round))
         }
         if(!bars) {
+            if(old.isNotEmpty()) curves(old,true,ink.copy(alpha=.54f),history=true)
             curves(values,false)
             if(feels.isNotEmpty()) curves(feels,true,palette.gust)
             if(extra.isNotEmpty()) curves(extra,true)
@@ -476,6 +521,14 @@ internal fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Me
                         text(v.number()+if(row!=6 && v!=null && cell>29*d) "%" else "",x,yy,
                             if (row==9) blue else color,12f)
                     }
+                }
+            }
+            marks.getOrNull(i)?.symbols?.let { symbols ->
+                val width=min(9*d,cell*.38f)
+                symbols.forEachIndexed { j,mark ->
+                    val pair=j%2==1 || j<symbols.lastIndex
+                    val xx=if(!pair) x else x+(if(j%2==0) -.57f else .57f)*width
+                    drawMark(mark,Offset(xx,rowTop+(rows.size*rowHeight+6+j/2*11)*d),width,dark)
                 }
             }
             if(hourly && !small && Feature.SUN_ROW in features) {

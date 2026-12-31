@@ -74,6 +74,18 @@ internal fun Map<String,*>.cachedReport(suffix:String,existing:Report?=null,
     return read("cache",appStamp) ?: existing
 }
 
+// The widget can be newer than the last report displayed in the app.
+internal fun Map<String,*>.previousUpdate(currentStamp:Long,decode:(String)->Forecast):Report? {
+    for(suffix in listOf("","Previous")) {
+        val stamp=this["updated$suffix"] as? Long ?: continue
+        if(stamp<=0 || stamp>=currentStamp) continue
+        val raw=this["cache$suffix"] as? String ?: continue
+        val forecast=runCatching { decode(raw) }.getOrNull() ?: continue
+        return Report(raw,forecast,stamp)
+    }
+    return null
+}
+
 internal fun Report.fresh(now:Long=System.currentTimeMillis()):Boolean {
     val time=forecast.now.time
     return now-stamp in 0..3599999 && time.toLocalDate()==Instant.ofEpochMilli(now).atZone(time.zone).toLocalDate()
@@ -174,7 +186,7 @@ class ScreenModel(app: Application) : AndroidViewModel(app) {
     var comparing by mutableStateOf(false)
     private var comparisonJob: Job?=null
     var data by mutableStateOf<Forecast?>(null)
-    var previousReport by mutableStateOf<Forecast?>(null)
+    var previousReport by mutableStateOf<Report?>(null)
         private set
     var loading by mutableStateOf(false)
     var message by mutableStateOf("")
@@ -221,8 +233,17 @@ class ScreenModel(app: Application) : AndroidViewModel(app) {
         val changed=city.key!=place.key || selectedModel!=mode
         val oldCity=city
         val oldModel=selectedModel
-        if(changed) previousReport=null
-        else if(stamp>updated && data!=null) previousReport=data
+        val edit=prefs.edit()
+        if(changed) {
+            previousReport=null
+            edit.remove("cachePrevious").remove("updatedPrevious")
+        } else if(stamp>updated) {
+            val previous=reports[mode] ?: previousReport
+            if(previous!=null && previous.stamp<stamp) {
+                previousReport=previous
+                edit.putString("cachePrevious",previous.raw).putLong("updatedPrevious",previous.stamp)
+            }
+        }
         if (place.key!=city.key) reports=emptyMap()
         selectedModel=mode
         reports=reports+(mode to report)
@@ -241,7 +262,7 @@ class ScreenModel(app: Application) : AndroidViewModel(app) {
                 catch(e:CancellationException) { throw e } catch(_:Exception) { /* retry on next refresh */ }
             }
         }
-        val edit=prefs.edit().putString("cache",raw).putLong("updated",stamp)
+        edit.putString("cache",raw).putLong("updated",stamp)
             .putString("forecastModel",mode.api)
             .putString("name",place.name).putString("lat",place.lat.toString())
             .putString("lon",place.lon.toString()).putString("region",place.region)
@@ -311,7 +332,10 @@ class ScreenModel(app: Application) : AndroidViewModel(app) {
                                 if(mode==selectedModel) display(place,saved,mode)
                                 else reports=reports+(mode to saved)
                             }
-                            if (!sync && saved?.fresh()==true && saved.forecast.now.time.toInstant()==target) return@load
+                            // An automatic comparison immediately after refresh must not rotate the
+                            // main forecast a second time just because other models are out of sync.
+                            if (saved?.fresh()==true && saved.forecast.now.time.toInstant()==target &&
+                                (!sync || (!force && mode==selectedModel && System.currentTimeMillis()-saved.stamp<60000))) return@load
                             val report=try { download(place,mode) }
                                 catch (e: CancellationException) { throw e }
                                 catch (_: Exception) { return@load }
@@ -342,6 +366,11 @@ class ScreenModel(app: Application) : AndroidViewModel(app) {
                     val saved=if (initial) cached("") else
                         cached(mode.suffix(place),reports[mode]?.takeIf { city.key==place.key })
                     if (saved!=null) {
+                        if(initial && data==null) {
+                            previousReport=withContext(Dispatchers.IO) {
+                                prefs.all.previousUpdate(saved.stamp,source::decode)
+                            }
+                        }
                         display(place,saved,mode)
                         if (saved.forecast.now.sun!=null && saved.raw.contains("\"snow_depth\"") && saved.fresh()) return@launch
                     }

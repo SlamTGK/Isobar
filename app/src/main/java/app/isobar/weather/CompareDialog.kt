@@ -16,14 +16,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.Alignment
 
-internal fun Forecast.match(target: Slot?, hourly: Boolean, mode: Mode, step: Int, period: Int): Slot? {
+internal fun Forecast.match(target: Slot?, hourly: Boolean, mode: Mode, step: Int, period: Int,
+                            fixedDay:Boolean=false): Slot? {
     if (target==null) return Slot(now)
+    if(fixedDay) return atHour(target.w.time,target.span)
     return timeline(hourly,mode,step,period).firstOrNull(target::sameInterval)
 }
 
 @Composable
 internal fun CompareDialog(model: ScreenModel,current: Slot?,hourly: Boolean,mode: Mode,step: Int,period: Int,units: Units,
-                  provider:Origin,close: ()->Unit, choose: (ForecastModel)->Unit) {
+                  provider:Origin,fixedDay:Boolean,close: ()->Unit, choose: (ForecastModel)->Unit) {
     val colors=MaterialTheme.colorScheme
     val target=current
     var expanded by remember(model.city) { mutableStateOf<ForecastModel?>(null) }
@@ -58,8 +60,8 @@ internal fun CompareDialog(model: ScreenModel,current: Slot?,hourly: Boolean,mod
                     val used=option in provider.sources
                     val open=expanded==option
                     val report=model.reports[option]
-                    val slot=remember(report,target,hourly,mode,step,period) {
-                        report?.forecast?.match(target,hourly,mode,step,period)
+                    val slot=remember(report,target,hourly,mode,step,period,fixedDay) {
+                        report?.forecast?.match(target,hourly,mode,step,period,fixedDay)
                     }
                     Column(Modifier.fillMaxWidth().background(
                         (if(used) colors.primary else colors.onSurface).copy(alpha=if(used) .12f else .05f),
@@ -102,16 +104,16 @@ internal fun CompareDialog(model: ScreenModel,current: Slot?,hourly: Boolean,mod
 }
 
 @Composable
-internal fun Agreement(model:ScreenModel,target:Slot?,hourly:Boolean,mode:Mode,step:Int,period:Int,units:Units) {
+internal fun Agreement(model:ScreenModel,target:Slot?,hourly:Boolean,mode:Mode,step:Int,period:Int,units:Units,fixedDay:Boolean) {
     LaunchedEffect(model.city,model.updated,model.loading) { if(!model.loading) model.compare() }
     val reports=model.reports
     val models=model.availableModels()
-    val range=remember(reports,models,target,hourly,mode,step,period) {
-        models.mapNotNull { m -> reports[m]?.takeIf { it.fresh() }?.forecast?.match(target,hourly,mode,step,period)?.w?.temp }
+    val range=remember(reports,models,target,hourly,mode,step,period,fixedDay) {
+        models.mapNotNull { m -> reports[m]?.takeIf { it.fresh() }?.forecast?.match(target,hourly,mode,step,period,fixedDay)?.w?.temp }
     }
     if(range.size<2) return
     val low=range.min();val high=range.max()
-    val level=when { high-low<=2 -> "высокое";high-low<=5 -> "среднее";else -> "низкое" }
+    val level=when { high-low<=2 -> "высокое";high-low<=WIDE_SPREAD -> "среднее";else -> "низкое" }
     Text("Согласие моделей (${range.size}): $level · ${units.temp(low).deg()}…${units.temp(high).deg()}"+if(target?.day==true) " днём" else "",
         fontSize=13.sp,color=MaterialTheme.colorScheme.primary)
 }

@@ -63,33 +63,38 @@ data class Warning(val risk: Risk,val start: ZonedDateTime,val peak: Double,val 
     fun due(last: Long,now: Long)=last==0L || now-last !in 0L until 12*3600000L
 }
 
+internal fun Forecast.riskValue(risk:Risk,w:Weather,rules:Rules):Double? {
+    val index=rules.level(risk)
+    if(index<0) return null
+    val limit=rules.custom[risk] ?: risk.thresholds.getOrNull(index) ?: 1.0
+    val value=when(risk) {
+        Risk.WET -> w.mm
+        Risk.COLD,Risk.HEAT -> w.temp
+        Risk.DROP -> w.pressureHpa?.let { p -> byTime[w.time.toEpochSecond()-21600]?.pressureHpa?.minus(p) }
+        Risk.ZERO -> {
+            if(w.temp==null || w.temp==0.0) return null
+            var previous=w.time.toEpochSecond()-3600
+            while(byTime[previous]?.temp==0.0) previous-=3600
+            val last=byTime[previous]?.temp
+            if(last!=null && (last<0)!=(w.temp<0)) 1.0 else null
+        }
+        Risk.WIND -> listOfNotNull(w.speed,w.gust).maxOrNull()
+        Risk.STORM -> if(w.code==95 || w.code==96 || w.code==99) 1.0 else null
+        Risk.ICE -> if(w.code==56 || w.code==57 || w.code==66 || w.code==67) 1.0 else null
+    } ?: return null
+    return value.takeIf { if(risk==Risk.COLD) it<=limit else it>=limit }
+}
+
 fun Forecast.warnings(rules: Rules,at: ZonedDateTime=now.time): List<Warning> {
     val end=at.plusHours(24)
     val upcoming=hours.filter { it.time.plusHours(1)>at && it.time.minusHours(1)<end }
     return Risk.entries.mapNotNull { risk ->
-        val index=rules.level(risk)
-        if(index<0) return@mapNotNull null
-        val limit=rules.custom[risk] ?: risk.thresholds.getOrNull(index) ?: 1.0
+        if(rules.level(risk)<0) return@mapNotNull null
         val hits=upcoming.mapNotNull sample@{ w ->
             // Hourly precipitation is timestamped at the end of the accumulation.
             val start=if(risk==Risk.WET) w.time.minusHours(1) else w.time
             if(start>=end || start.plusHours(1)<=at) return@sample null
-            val value=when(risk) {
-                Risk.WET -> w.mm
-                Risk.COLD,Risk.HEAT -> w.temp
-                Risk.DROP -> w.pressureHpa?.let { p -> byTime[w.time.toEpochSecond()-21600]?.pressureHpa?.minus(p) }
-                Risk.ZERO -> {
-                    if(w.temp==null || w.temp==0.0) return@sample null
-                    var previous=w.time.toEpochSecond()-3600
-                    while(byTime[previous]?.temp==0.0) previous-=3600
-                    val last=byTime[previous]?.temp
-                    if(last!=null && (last<0)!=(w.temp<0)) 1.0 else null
-                }
-                Risk.WIND -> listOfNotNull(w.speed,w.gust).maxOrNull()
-                Risk.STORM -> if(w.code in listOf(95,96,99)) 1.0 else null
-                Risk.ICE -> if(w.code in listOf(56,57,66,67)) 1.0 else null
-            } ?: return@sample null
-            if(if(risk==Risk.COLD) value<=limit else value>=limit) start to value else null
+            riskValue(risk,w,rules)?.let { start to it }
         }
         val first=hits.minOfOrNull { it.first } ?: return@mapNotNull null
         Warning(risk,first,if(risk==Risk.COLD) hits.minOf { it.second } else hits.maxOf { it.second },first<=at)

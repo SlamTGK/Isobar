@@ -31,7 +31,20 @@ enum class Feature(val title:String) {
     EXTREMES("Выделять максимум и минимум температуры"), CROSS("Отметки перехода через 0 °C"),
     SPARSE("Только значимые подписи"), CURSOR("Подписи только у курсора"),
     MAE("График средней ошибки по дням в «Точности»"),
-    GROUP_TEMP("Объединять одинаковые температуры")
+    GROUP_TEMP("Объединять одинаковые температуры"),
+    PREVIOUS("Предыдущий прогноз"),
+    HAZARDS("Цветные предупреждения"),
+    DISAGREEMENT("Расхождение моделей"),
+    REFREEZE("Оттепель и повторный мороз")
+}
+
+internal val temperatureTools=listOf(Feature.PREVIOUS,Feature.HAZARDS,Feature.DISAGREEMENT,Feature.REFREEZE)
+internal fun Feature.graphHint()=when(this) {
+    Feature.PREVIOUS -> "Пунктир — предыдущее обновление основной модели для этого города, без подбора."
+    Feature.HAZARDS -> "Мороз, ветер или порывы, гроза и риск гололёда по прогнозу на графике. Пороги задаются в колокольчике."
+    Feature.DISAGREEMENT -> "Ромб — разброс больше 5 °C днём или ночью. Загружаются включённые модели."
+    Feature.REFREEZE -> "От минуса к плюсу и обратно в минус в течение суток после начала оттепели."
+    else -> ""
 }
 
 data class Features(
@@ -79,6 +92,10 @@ internal fun FeaturePanel(section:FeatureGroup,f:Features,change:(Features)->Uni
             switches(Feature.entries.takeWhile { it!=Feature.LUNAR })
             switches(listOf(Feature.THERMAL,Feature.SHADE,Feature.BAND,Feature.SOURCE_ROW))
             hint("Коридор загружает включённые модели. Границы — их минимум и максимум, не гарантия точности. Коснитесь столбца для подробностей.")
+            temperatureTools.forEach { item ->
+                Toggle(item.title,item in f) { switch(item) }
+                hint(item.graphHint())
+            }
             switches(listOf(Feature.WET_COLOR,Feature.SUN_ROW,Feature.CLEAR,Feature.EXTREMES,Feature.CROSS))
             hint("Осадки в час пика: синий — дождь, светлый — снег, бирюзовый — смесь дождя и снега, фиолетовый — ледяные осадки, оранжевый — гроза, серый — тип неизвестен.")
             switches(listOf(Feature.GROUP_TEMP))

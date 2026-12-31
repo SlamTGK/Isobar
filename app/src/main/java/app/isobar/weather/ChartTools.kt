@@ -47,7 +47,11 @@ internal fun LayerLegend(lines:List<LayerLine>,slot:Slot,units:Units) {
         horizontalArrangement=Arrangement.spacedBy(6.dp)) {
         lines.forEach { line ->
             val layer=line.layer
-            val label=if(layer==GraphLayer.CHANCE) "Шанс осадков" else layer.title
+            val label=when {
+                layer==GraphLayer.CHANCE -> "Шанс осадков"
+                layer==GraphLayer.PRESSURE && lines.size>1 && !units.hpa -> "Давл."
+                else -> layer.title
+            }
             Text("● $label ${layer.reading(slot,units)}",Modifier.weight(if(layer==GraphLayer.PRESSURE) 1.3f else 1f),
                 color=line.color,fontSize=12.sp,lineHeight=16.sp,fontWeight=FontWeight.Medium)
         }
@@ -95,13 +99,14 @@ private fun ToolIcon(tool:Tool,tint:Color) {
 internal fun ChartTools(model:ScreenModel,features:Features,metric:Metric,past:Boolean,showTemperature:Boolean,
                         sources:ThermalSource?,source:ForecastModel?,overlayCaption:String?,overlayColor:Color,
                         layers:List<GraphLayer>,
-                        toggleBand:()->Unit,setLayers:(List<GraphLayer>)->Unit,
+                        toggleFeature:(Feature)->Unit,setLayers:(List<GraphLayer>)->Unit,
                         openOverlay:()->Unit,openSources:()->Unit) {
     val colors=MaterialTheme.colorScheme
     val live=!model.demoMode && !past
     val base=model.selectedModel
     var menu by remember { mutableStateOf<Tool?>(null) }
     val band=Feature.BAND in features
+    val marked=temperatureTools.any { it in features }
     Row(Modifier.fillMaxWidth().padding(top=4.dp),horizontalArrangement=Arrangement.SpaceEvenly) {
         @Composable fun ButtonItem(tool:Tool,label:String,description:String,active:Boolean=false,
                                    enabled:Boolean=true,action:()->Unit) {
@@ -148,30 +153,54 @@ internal fun ChartTools(model:ScreenModel,features:Features,metric:Metric,past:B
                 }
             }
         }
-        if(live && showTemperature) ButtonItem(Tool.BAND,"Коридор",Feature.BAND.title,band,action=toggleBand)
+        if(live && showTemperature) ButtonItem(Tool.BAND,"Коридор",Feature.BAND.title,band) { toggleFeature(Feature.BAND) }
         ButtonItem(Tool.LAYERS,if(layers.isEmpty()) "Слои" else "Слои · ${layers.size}",
-            "Наложить другие графики",layers.isNotEmpty()) { menu=Tool.LAYERS }
+            "Линии и отметки графика",layers.isNotEmpty() || marked) { menu=Tool.LAYERS }
         if(live) ButtonItem(Tool.MODEL,"Модель","Основная модель: ${base.label}",enabled=!model.loading) { menu=Tool.MODEL }
         if(overlayCaption!=null) ButtonItem(Tool.OVERLAY,overlayCaption,"Наложить прогноз",source!=null,action=openOverlay)
         if(sources!=null) ButtonItem(Tool.SOURCE,sources.models.sourceTitle(),
             "Источники температуры: ${sources.models.sourceTitle()}",action=openSources)
     }
-    if(menu==Tool.LAYERS) AlertDialog({menu=null},title={ Text("Слои графика") },
-        text={Column(Modifier.verticalScroll(rememberScrollState())) {
-            Text("До двух линий поверх основного графика. У каждой своя шкала. Выберите столбец, чтобы увидеть значения.",
-                fontSize=14.sp,lineHeight=19.sp)
-            GraphLayer.entries.forEach { item ->
-                val selected=layers.indexOf(item)
-                val duplicate=item.metric==metric
-                val enabled=selected>=0 || (!duplicate && layers.size<GraphLayer.LIMIT)
-                fun toggle()=setLayers(if(selected>=0) layers-item else layers+item)
-                Row(Modifier.fillMaxWidth().clickable(enabled=enabled) { toggle() },
-                    verticalAlignment=Alignment.CenterVertically) {
-                    Checkbox(selected>=0,null,Modifier.size(48.dp),enabled=enabled)
-                    Text(item.title+if(duplicate) " · основной график" else "",fontSize=15.sp,
-                        color=if(enabled) colors.onSurface else colors.onSurfaceVariant.copy(alpha=.65f))
+    if(menu==Tool.LAYERS) {
+        var tab by remember { mutableIntStateOf(0) }
+        AlertDialog({menu=null},containerColor=colors.surface,title={ Text("Слои графика") },
+            text={Column {
+                Choices(listOf("Линии","Температура"),tab) { tab=it }
+                key(tab) {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        if(tab==0) LineChoices(metric,layers,setLayers)
+                        else temperatureTools.forEach { item ->
+                            Toggle(item.title,item in features) { toggleFeature(item) }
+                            val hint=when {
+                                !live && item in listOf(Feature.PREVIOUS,Feature.DISAGREEMENT) -> "Доступно в прогнозе города."
+                                item==Feature.PREVIOUS && model.previousReport==null -> "Появится после следующего обновления этой модели."
+                                else -> item.graphHint()
+                            }
+                            Text(hint,fontSize=12.sp,lineHeight=16.sp,color=colors.onSurfaceVariant)
+                        }
+                    }
                 }
-            }
-        }},confirmButton={TextButton({menu=null}) { Text("Готово") }},
-        dismissButton={TextButton({setLayers(emptyList())},enabled=layers.isNotEmpty()) { Text("Убрать все") }})
+            }},confirmButton={TextButton({menu=null}) { Text("Готово") }},
+            dismissButton={TextButton({
+                if(tab==0) setLayers(emptyList()) else temperatureTools.filter { it in features }.forEach(toggleFeature)
+            },enabled=if(tab==0) layers.isNotEmpty() else marked) { Text("Убрать все") }})
+    }
+}
+
+@Composable
+private fun LineChoices(metric:Metric,layers:List<GraphLayer>,setLayers:(List<GraphLayer>)->Unit) {
+    val colors=MaterialTheme.colorScheme
+    Text("До двух линий поверх основного графика. Выберите столбец, чтобы увидеть значения.",
+        fontSize=14.sp,lineHeight=19.sp)
+    GraphLayer.entries.forEach { item ->
+        val selected=item in layers
+        val duplicate=item.metric==metric
+        val enabled=selected || (!duplicate && layers.size<GraphLayer.LIMIT)
+        Row(Modifier.fillMaxWidth().clickable(enabled=enabled) { setLayers(if(selected) layers-item else layers+item) },
+            verticalAlignment=Alignment.CenterVertically) {
+            Checkbox(selected,null,Modifier.size(48.dp),enabled=enabled)
+            Text(item.title+if(duplicate) " · основной график" else "",fontSize=15.sp,
+                color=if(enabled) colors.onSurface else colors.onSurfaceVariant.copy(alpha=.65f))
+        }
+    }
 }
