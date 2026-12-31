@@ -1,0 +1,1 @@
+Double-tap a day to open its hourly forecast. Quickly switch models, compare forecasts, and overlay two extra weather variables. Optional overlays show the previous forecast, weather hazards, large model differences, and thaw followed by freezing. Updated chart labels, fog and strong wind indicators.
