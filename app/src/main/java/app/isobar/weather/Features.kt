@@ -35,7 +35,14 @@ enum class Feature(val title:String) {
     PREVIOUS("Предыдущий прогноз"),
     HAZARDS("Цветные предупреждения"),
     DISAGREEMENT("Расхождение моделей"),
-    REFREEZE("Оттепель и повторный мороз")
+    REFREEZE("Оттепель и повторный мороз"),
+    TICKS("Лёгкая вибрация при смене столбца"),
+    LENS("Увеличивать показания при удержании"),
+    PRESENT("Отмечать текущий час и сегодняшний день"),
+    LEGIBLE("Раздвигать тесные подписи температуры"),
+    OUTLOOK("Согласие моделей на выбранный день"),
+    CONDITIONS("Ошибки моделей по времени суток и погоде"),
+    RETRY("Повторять загрузку при сбоях сети")
 }
 
 internal val temperatureTools=listOf(Feature.PREVIOUS,Feature.HAZARDS,Feature.DISAGREEMENT,Feature.REFREEZE)
@@ -87,8 +94,14 @@ internal fun FeaturePanel(section:FeatureGroup,f:Features,change:(Features)->Uni
             switches(listOf(Feature.COMPACT,Feature.BRIEF))
             hint("Коснитесь сводки, чтобы увидеть подробности. «Умная сводка» добавляет отдельную карточку на ближайшие сутки.")
             switches(listOf(Feature.SWIPE))
+            switches(listOf(Feature.RETRY))
+            hint("При временной ошибке приложение сделает до двух повторов, пока главный экран открыт. Обновить вручную можно сразу.")
         }
         FeatureGroup.GRAPH -> {
+            switches(listOf(Feature.TICKS,Feature.LENS))
+            hint("Ведите пальцем по графику. Вибрация зависит от настроек телефона. Чтобы увидеть крупные цифры, сначала задержите палец на столбце.")
+            switches(listOf(Feature.PRESENT,Feature.LEGIBLE,Feature.OUTLOOK))
+            hint("Для сравнения загружаются включённые модели. В скобках — сколько из них покрывают весь день или ночь. Разброс до 2 °C — высокое согласие, до 5 °C — среднее, выше — низкое. Даже близкие прогнозы могут ошибаться.")
             switches(Feature.entries.takeWhile { it!=Feature.LUNAR })
             switches(listOf(Feature.THERMAL,Feature.SHADE,Feature.BAND,Feature.SOURCE_ROW))
             hint("Коридор загружает включённые модели. Границы — их минимум и максимум, не гарантия точности. Коснитесь столбца для подробностей.")
@@ -137,7 +150,7 @@ internal fun FeaturePanel(section:FeatureGroup,f:Features,change:(Features)->Uni
             switches(listOf(Feature.ACCURACY))
             hint("После сохранения под графиком появится карточка. В ней можно выбрать режим и настроить сбор данных. История хранится на телефоне. Для сверки передаём район города в NOAA Aviation Weather.")
             if(Feature.ACCURACY in f) {
-                switches(listOf(Feature.QUICK,Feature.AGREEMENT))
+                switches(listOf(Feature.QUICK,Feature.AGREEMENT,Feature.CONDITIONS))
                 hint("Согласие моделей загружает прогнозы включённых моделей при обновлении.")
             }
             switches(listOf(Feature.MODELS))

@@ -19,6 +19,9 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.*
 import java.time.Instant
 import java.time.LocalDate
@@ -29,8 +32,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        restoreAccuracySchedule()
         setContent { WeatherScreen(model,intent.getBooleanExtra("warnings",false)) }
+        window.decorView.post {
+            restoreAccuracySchedule()
+            restoreAlertSchedule()
+        }
     }
     override fun onResume() {
         super.onResume()
@@ -163,6 +169,20 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
             }
             val layerColor=if(dark) Color(0xbaffaddb) else Color(0xba99215f)
             val keys=remember(slots) { slots.map { it.selectionKey() } }
+            val present=if(Feature.PRESENT in f && slots.isNotEmpty()) {
+                val owner=LocalLifecycleOwner.current
+                key(slots) {
+                    produceState(slots.presentColumn(epoch()),owner) {
+                        owner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                            while(isActive) {
+                                val now=epoch()
+                                value=slots.presentColumn(now)
+                                delay((60-now%60)*1000)
+                            }
+                        }
+                    }.value
+                }
+            } else -1
             // Read the cursor only in the summary, active legends and drawing pass.
             val cursor=remember(slots,data,settings,fixedDay) {
                 derivedStateOf { slots.selectedColumn(keys,if(settings) previewSelection else selection,data?.now,fixedDay) }
@@ -273,6 +293,17 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                 if(model.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if(model.message.isNotEmpty() && !model.demoMode) {
                     Text(model.message, color=colors.error)
+                    val retry=model.retry
+                    if(retry!=null && Feature.RETRY in features && !settings && !search && !compare && accuracyTab<0) {
+                        val owner=LocalLifecycleOwner.current
+                        LaunchedEffect(owner,retry) {
+                            owner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                                delay(retry.delayMillis)
+                                if(model.retry===retry) model.refresh(attempt=retry.attempt)
+                            }
+                        }
+                        Text("Автоповтор ${retry.attempt} из 2 через ${retry.delayMillis/1000} с",fontSize=13.sp)
+                    }
                     TextButton({ model.refresh(model.retryCity,mode=model.retryModel) }) { Text("Повторить") }
                 }
                 if(settings) {
@@ -306,7 +337,7 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                                 }) { _,dx -> distance+=dx }
                             }
                         Box(header.then(swipe)) {
-                            Summary(cursor,slots,data,expanded,units,palette.night,opt.style.icons,Feature.COMPACT in f,
+                            Summary(cursor,slots,data,expanded,units,palette.night,opt.style.icons,Feature.COMPACT in f,narrow,
                                 snapshot?.site.takeUnless { past },{ expanded=!expanded }) { i ->
                                 if(i<0 && fixedDay) {
                                     dayKey=""
@@ -394,13 +425,19 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                             val base=model.selectedModel
                             val city=model.city
                             val liveTemp=Metric.TEMP in plots && !model.demoMode && !past
+                            val outlook=liveTemp && Feature.OUTLOOK in f && slots.any { it.day }
                             val compareTemps=liveTemp && (Feature.BAND in f || Feature.DISAGREEMENT in f)
-                            if(compareTemps && !settings) LaunchedEffect(city,model.updated,model.loading,Feature.MODELS in f) {
+                            if((outlook || compareTemps) && !settings) LaunchedEffect(city,model.updated,model.loading,Feature.MODELS in f) {
                                 if(!model.loading) model.compare()
                             }
-                            val ranges=if(compareTemps) remember(slots,model.reports,f,units,data) {
-                                slots.corridor(model.availableModels(f).mapNotNull { model.reports[it]?.takeIf { r -> r.fresh() }?.forecast },
-                                    data.now,units)
+                            val fresh=if(outlook || compareTemps) remember(model.reports,f,base) {
+                                model.availableModels(f).mapNotNull { model.reports[it]?.takeIf { r -> r.fresh() }?.forecast }
+                            } else emptyList()
+                            val agreements=if(outlook) remember(slots,fresh) {
+                                slots.map { slot -> lazy { slot.agreement(fresh) } }
+                            } else emptyList()
+                            val ranges=if(compareTemps) remember(slots,fresh,units,data) {
+                                slots.corridor(fresh,data.now,units)
                             } else emptyList()
                             val band=if(Feature.BAND in f) ranges else emptyList()
                             val showPrevious=liveTemp && Feature.PREVIOUS in f
@@ -456,6 +493,10 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                                         Text("Модели · "+listOfNotNull(b.main?.label(),b.night?.let { "ночь ${it.label()}" })
                                             .joinToString(" · ").ifEmpty { "нужно два прогноза" },Modifier.padding(horizontal=9.dp),fontSize=13.sp)
                                     }
+                                    if(m==Metric.TEMP && outlook && slots[focus].day) {
+                                        Text(agreements[focus].value,Modifier.padding(horizontal=9.dp),
+                                            color=colors.onSurfaceVariant,fontSize=13.sp,lineHeight=16.sp)
+                                    }
                                     if(m==Metric.TEMP && showPrevious) {
                                         val caption=if(old==null) "Предыдущий прогноз · обновите ${base.label}" else {
                                             val stamp=remember(old.stamp,data.now.time.zone) {
@@ -476,7 +517,7 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                                     if(m==Metric.CHANGE || (m==Metric.MOON || m==Metric.LIGHT) && !past) emptyList() else overlay,layerColor,
                                     if(!settings && !model.loading && !model.demoMode && atTop && !wide)
                                         ({ model.refresh() }) else null,f,hourly,small=i>0,band=band,sources=sources,
-                                    layers=if(i==0) lines else emptyList(),
+                                    layers=if(i==0) lines else emptyList(),present=present,
                                     previous=if(m==Metric.TEMP) previous else emptyList(),
                                     marks=if(m==Metric.TEMP) marks else emptyList(),
                                     openDay=if(!settings && !hourly) ({ pos ->
@@ -718,18 +759,33 @@ private fun MetricTabs(tabs:List<Metric>,metric: Metric, degrees: String, choose
     }
 }
 
+private class SummaryText(slot:Slot,units:Units,now:Boolean,narrow:Boolean) {
+    private val w=slot.w
+    val title=when {
+        now -> "Сейчас · ${w.format("HH:mm")}"
+        slot.day -> w.format(if(narrow) "EEE, d MMM" else "EEEE, d MMMM").replaceFirstChar { it.uppercase() }
+        else -> w.format(if(narrow) "d.MM · HH:mm" else "EE, d MMM · HH:mm") + "–" +
+            w.time.plusHours(slot.span.toLong()).format(clock)
+    }
+    private val wind="${w.direction.arrow()} ${units.windText(w.speed)}"
+    private val rain=units.rainText(w.mm)
+    private val chance=w.chance?.let { if(slot.span>1) " · макс. $it%" else " · $it%" }.orEmpty()
+    val details="$wind   Влажн. ${w.humidity.number()}%   $rain$chance"
+    val brief="${units.reading(Metric.TEMP,slot)}   $wind   $rain"
+    companion object { private val clock=DateTimeFormatter.ofPattern("HH:mm") }
+}
+
 @Composable
 internal fun Summary(cursor:State<Int>, slots:List<Slot>, data: Forecast, expanded: Boolean,units: Units,nightColor: Color,
-            icons:Int,compact:Boolean,site:Point?,toggle: ()->Unit, select: (Int)->Unit) {
+            icons:Int,compact:Boolean,narrow:Boolean,site:Point?,toggle: ()->Unit, select: (Int)->Unit) {
     val index=cursor.value
     val slot=slots.getOrNull(index) ?: Slot(data.now)
     val w=slot.w
     val now=index<0 || w===data.now
-    val title = when {
-        now -> "Сейчас · ${w.format("HH:mm")}"
-        slot.day -> w.format("EEEE, d MMMM").replaceFirstChar { it.uppercase() }
-        else -> w.format("EE, d MMM · HH:mm") + "–" + w.time.plusHours(slot.span.toLong()).format(DateTimeFormatter.ofPattern("HH:mm"))
-    }
+    val cache=remember(slots,data,units,narrow) { arrayOfNulls<SummaryText>(slots.size+1) }
+    val key=if(now) slots.size else index
+    val text=cache[key] ?: SummaryText(slot,units,now,narrow).also { cache[key]=it }
+    val title=text.title
     if(compact && !expanded) {
         val accent=colors.primary
         Row(Modifier.fillMaxWidth().clip(rounded).background(colors.surface).clickable { toggle() }
@@ -737,7 +793,7 @@ internal fun Summary(cursor:State<Int>, slots:List<Slot>, data: Forecast, expand
             Canvas(Modifier.size(40.dp)) { symbol(w,center,size.width,slot.day,icons,accent,slot.fog) }
             Column(Modifier.weight(1f).padding(start=10.dp)) {
                 Text("$title  ▾",fontSize=13.sp,color=accent)
-                Text("${units.reading(Metric.TEMP,slot)}   ${w.direction.arrow()} ${units.windText(w.speed)}   ${units.rainText(w.mm)}",color=colors.onSurface)
+                Text(text.brief,color=colors.onSurface)
             }
             if(!now) TextButton({select(-1)}) { Text("Сейчас") }
         }
@@ -760,19 +816,17 @@ internal fun Summary(cursor:State<Int>, slots:List<Slot>, data: Forecast, expand
         Row(verticalAlignment=Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment=Alignment.CenterVertically) {
-                    Text(units.temp(w.temp).deg(),color=colors.onSurface,fontSize=48.sp,fontWeight=FontWeight.Medium,letterSpacing=(-2).sp)
-                    if(slot.day) Text("  /  ${units.temp(slot.night).deg()}",color=nightColor,fontSize=29.sp)
+                    Text(units.temp(w.temp).deg(),color=colors.onSurface,fontSize=if(narrow && slot.day) 39.sp else 48.sp,fontWeight=FontWeight.Medium,letterSpacing=(-2).sp)
+                    if(slot.day) Text(" / ${units.temp(slot.night).deg()}",color=nightColor,fontSize=if(narrow) 24.sp else 29.sp)
                 }
                 Text(if(slot.day) "День / ночь · ${slot.description()}" else "${slot.description()} · по ощущениям ${units.temp(w.feels).deg()}",
                     color=colors.onSurfaceVariant,fontSize=13.sp,lineHeight=16.sp)
             }
             val accent=colors.primary
-            Canvas(Modifier.size(76.dp)) { symbol(w,center,size.width,slot.day,icons,accent,slot.fog) }
+            Canvas(Modifier.size(if(narrow) 60.dp else 76.dp)) { symbol(w,center,size.width,slot.day,icons,accent,slot.fog) }
         }
-        val rain = units.rainText(w.mm)
-        val chance = w.chance?.let { if(slot.span>1) " · макс. $it%" else " · $it%" }.orEmpty()
-        Text("${w.direction.arrow()} ${units.windText(w.speed)}   Влажн. ${w.humidity.number()}%   $rain$chance",
-            Modifier.padding(vertical=7.dp),fontSize=14.sp,color=colors.onSurface)
+        Text(text.details,Modifier.padding(vertical=7.dp),fontSize=if(narrow) 13.sp else 14.sp,
+            lineHeight=18.sp,color=colors.onSurface)
         if (expanded) {
             if(now) {
                 Text("Сейчас — расчёт для выбранной точки",color=colors.onSurfaceVariant,fontSize=13.sp)

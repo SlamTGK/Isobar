@@ -44,7 +44,16 @@ fun Context.alertAccess(enabled:Boolean,s:Schedule):Boolean {
     return m.areNotificationsEnabled() && (!enabled || allowed(CHANNEL)) && (!s.daily || allowed(DAILY)) && (!s.status || allowed(STATUS))
 }
 
-fun Context.scheduleAlerts(enabled:Boolean,s:Schedule):Boolean {
+internal fun Context.restoreAlertSchedule() {
+    val prefs=getSharedPreferences("weather",0)
+    val enabled=prefs.getBoolean("alerts",false)
+    val plan=Schedule.decode(prefs.getString("schedule",null))
+    if(!enabled && !plan.daily && !plan.status) return
+    if(getSystemService(JobScheduler::class.java).getPendingJob(ID)==null && alertAccess(enabled,plan))
+        scheduleAlerts(enabled,plan,restoring=true)
+}
+
+fun Context.scheduleAlerts(enabled:Boolean,s:Schedule,restoring:Boolean=false):Boolean {
     val scheduler=getSystemService(JobScheduler::class.java)
     val m=getSystemService(NotificationManager::class.java)
     if(!enabled && !s.daily && !s.status) scheduler.cancel(ID)
@@ -57,7 +66,7 @@ fun Context.scheduleAlerts(enabled:Boolean,s:Schedule):Boolean {
             .setPersisted(true).build()
         if(scheduler.schedule(info)!=JobScheduler.RESULT_SUCCESS) return false
     }
-    m.activeNotifications.filter { it.id in ID..ID+3 }.forEach { m.cancel(it.tag,it.id) }
+    if(!restoring) m.activeNotifications.filter { it.id in ID..ID+3 }.forEach { m.cancel(it.tag,it.id) }
     return true
 }
 
@@ -132,8 +141,7 @@ class AlertJob:JobService() {
                                 snapshot.cachedReport(suffix)?.takeIf { it.stamp==stamp && it.fresh(start) }
                                     ?.let { return@withContext it }
                             }
-                            val raw=OpenMeteo.fetch(city,mode)
-                            Report(raw,OpenMeteo.decode(raw),System.currentTimeMillis())
+                            forecasts.get(city,mode,reuse=true)
                         }
                     } catch(e:CancellationException) { throw e } catch(_:Exception) { continue }
                     if(prefs.place()!=main || prefs.source()!=mode || prefs.getBoolean("alerts",false)!=enabled ||

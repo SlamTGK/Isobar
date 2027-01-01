@@ -30,7 +30,7 @@ internal fun Rank.quality()=when(field) {
 }
 
 @Composable
-internal fun RatingCards(data:List<Rank>,units:Units,zone:ZoneId,model:ScreenModel,lead:Int) {
+internal fun RatingCards(data:List<Rank>,units:Units,zone:ZoneId,model:ScreenModel,lead:Int,wet:Set<Long>?=null) {
     val field=data.first().field
     val numeric=field.numeric
     var sort by remember(field) { mutableIntStateOf(0) }
@@ -116,6 +116,17 @@ internal fun RatingCards(data:List<Rank>,units:Units,zone:ZoneId,model:ScreenMod
                     })
                 }
                 Text("В 90% проверок ошибка до ${(r.pairs.p90()*factor).fmt()} $unit")
+                if(wet!=null && field==Field.TEMP) {
+                    val groups=remember(r,zone,wet) { r.pairs.byConditions(zone,wet) }
+                    Text("Температура · ошибка и смещение",color=colors.primary)
+                    Text("Плюс — прогноз завышен, минус — занижен. Группы по местному времени и фактической погоде. Осадки — по сообщению станции в момент замера или отметке дневника, в том числе за прошедший час.",fontSize=13.sp)
+                    groups.forEach { group ->
+                        val sign=if(group.bias*factor>=.05) "+" else ""
+                        val flag=if(group.count<30 || group.dates<7) " · мало данных" else ""
+                        Text("${group.title}: ${(group.mae*factor).fmt()} $unit · $sign${(group.bias*factor).fmt()} $unit\n"+
+                            "Проверок: ${group.count} · дней: ${group.dates}$flag",fontSize=14.sp)
+                    }
+                }
                 Chart(r,zone)
             } else if(event) {
                 Text("Попаданий ${r.hits} · пропусков ${r.missed} · ложных ${r.falseAlarm}\nВсе совпадения: ${r.percent(0.0).fmt()}%")

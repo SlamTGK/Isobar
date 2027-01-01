@@ -2,6 +2,8 @@ package app.isobar.weather
 
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.os.Build
+import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
@@ -12,6 +14,7 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.input.pointer.*
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -164,7 +167,7 @@ internal fun Plot(slots: List<Slot>, cursor:State<Int>, options: Options, metric
          band:List<Band> = emptyList(),sources:List<ThermalSource> = emptyList(),
          layers:List<LayerLine> = emptyList(),
          previous:List<Slot?> = emptyList(),marks:List<ChartMarks> = emptyList(),
-         openDay:((Int)->Unit)?=null,
+          present:Int=-1,openDay:((Int)->Unit)?=null,
          zoom:((Int)->Unit)?=null,choose: (Int) -> Unit) {
     if (slots.isEmpty()) return
     val rows = remember(small,options,metric) { if(small) emptyList() else options.plotRows(metric) }
@@ -225,6 +228,10 @@ internal fun Plot(slots: List<Slot>, cursor:State<Int>, options: Options, metric
     val nextChoose by rememberUpdatedState(choose)
     val nextZoom by rememberUpdatedState(zoom)
     val nextDay by rememberUpdatedState(openDay)
+    val view=LocalView.current
+    val haptic=Feature.TICKS in features
+    val lens=Feature.LENS in features
+    val enlarged=remember(slots,lens) { mutableIntStateOf(-1) }
     val markRows=marks.maxOfOrNull { (it.symbols.size+1)/2 } ?: 0
     val markHeight=if(markRows>0) 4+markRows*11 else 0
     // Make room for the legends without shrinking an already compact graph.
@@ -239,7 +246,7 @@ internal fun Plot(slots: List<Slot>, cursor:State<Int>, options: Options, metric
     }
     val plotModifier=Modifier.fillMaxWidth().height((275 - reduction - axisSaving + markHeight + rows.size*rowHeight + if (rain) 60 else 0).dp)
         .graphicsLayer()
-        .verticalSwipe(refresh).pointerInput(slots,openDay!=null) {
+        .verticalSwipe(refresh).pointerInput(slots,openDay!=null,haptic,lens) {
             var lastTap=-1
             var lastUp=0L
             awaitEachGesture {
@@ -249,44 +256,67 @@ internal fun Plot(slots: List<Slot>, cursor:State<Int>, options: Options, metric
                 lastTap=-1
                 var locked = false
                 var lastColumn=-1
+                var finger=column(down.position.x)
+                fun move(i:Int) {
+                    if(i==lastColumn) return
+                    if(haptic && i!=finger) view.performHapticFeedback(
+                        if(Build.VERSION.SDK_INT>=34) HapticFeedbackConstants.SEGMENT_FREQUENT_TICK
+                        else HapticFeedbackConstants.CLOCK_TICK)
+                    finger=i
+                    lastColumn=i
+                    nextChoose(i)
+                }
                 var scale=1f
                 var pinch=false
-                do {
-                    val event=awaitPointerEvent()
-                    if(event.changes.size>1 || pinch) {
-                        pinch=true
-                        scale*=event.calculateZoom()
-                        event.changes.forEach { it.consume() }
-                        if(event.changes.none { it.pressed }) {
-                            if(scale>1.2f || scale<.82f) nextZoom?.invoke(if(scale>1) -1 else 1)
-                            break
+                var remaining=viewConfiguration.longPressTimeoutMillis
+                try {
+                    while(true) {
+                        val event=if(lens && !locked && !pinch) withTimeoutOrNull(remaining) { awaitPointerEvent() }
+                            else awaitPointerEvent()
+                        if(event==null) {
+                            locked=true
+                            enlarged.intValue=finger
+                            move(finger)
+                            continue
                         }
-                        continue
-                    }
-                    val change = event.changes.first()
-                    val distance = change.position-down.position
-                    if (!locked && abs(distance.y)>viewConfiguration.touchSlop && abs(distance.y)>abs(distance.x)) break
-                    if (abs(distance.x)>viewConfiguration.touchSlop) locked = true
-                    if (locked) {
-                        change.consume()
-                        val i=column(change.position.x)
-                        if(i!=lastColumn) { lastColumn=i; nextChoose(i) }
-                    }
-                    else if (!change.pressed && !change.isConsumed) {
-                        val i=column(change.position.x)
-                        val delay=down.uptimeMillis-lastUp
-                        val quick=change.uptimeMillis-down.uptimeMillis<viewConfiguration.longPressTimeoutMillis
-                        if(quick && nextDay!=null && slots[i].day && i==tapped &&
-                            delay in viewConfiguration.doubleTapMinTimeMillis..viewConfiguration.doubleTapTimeoutMillis) {
-                            nextDay?.invoke(i)
-                        } else {
-                            nextChoose(i)
-                            // The summary above can resize after a tap. Match by day, not local Y.
-                            if(quick) { lastTap=i; lastUp=change.uptimeMillis }
+                        if(event.changes.size>1 || pinch) {
+                            enlarged.intValue=-1
+                            pinch=true
+                            scale*=event.calculateZoom()
+                            event.changes.forEach { it.consume() }
+                            if(event.changes.none { it.pressed }) {
+                                if(scale>1.2f || scale<.82f) nextZoom?.invoke(if(scale>1) -1 else 1)
+                                break
+                            }
+                            continue
                         }
+                        val change=event.changes.first()
+                        remaining=viewConfiguration.longPressTimeoutMillis-(change.uptimeMillis-down.uptimeMillis)
+                        val distance=change.position-down.position
+                        if(!locked && change.isConsumed) break
+                        if(!locked && abs(distance.y)>viewConfiguration.touchSlop && abs(distance.y)>abs(distance.x)) break
+                        if(abs(distance.x)>viewConfiguration.touchSlop) locked=true
+                        if(locked) {
+                            change.consume()
+                            val i=column(change.position.x)
+                            if(enlarged.intValue>=0) enlarged.intValue=i
+                            move(i)
+                        } else if(!change.pressed) {
+                            val i=column(change.position.x)
+                            val delay=down.uptimeMillis-lastUp
+                            val quick=change.uptimeMillis-down.uptimeMillis<viewConfiguration.longPressTimeoutMillis
+                            if(quick && nextDay!=null && slots[i].day && i==tapped &&
+                                delay in viewConfiguration.doubleTapMinTimeMillis..viewConfiguration.doubleTapTimeoutMillis) {
+                                nextDay?.invoke(i)
+                            } else {
+                                nextChoose(i)
+                                // The summary above can resize after a tap. Match by day, not local Y.
+                                if(quick) { lastTap=i; lastUp=change.uptimeMillis }
+                            }
+                        }
+                        if(!change.pressed) break
                     }
-                    if(!change.pressed) break
-                } while (true)
+                } finally { enlarged.intValue=-1 }
             }
         }
     Spacer(plotModifier.drawWithCache {
@@ -519,6 +549,7 @@ internal fun Plot(slots: List<Slot>, cursor:State<Int>, options: Options, metric
         }
         }
         val font=style.font.toFloat()
+        val space=if(temperature && Feature.LEGIBLE in features) LabelSpace() else null
         val cursorOnly=Feature.CURSOR in features
         fun DrawScope.lineLabels(i:Int,selected:Int) {
             val x = cx(i)
@@ -541,8 +572,17 @@ internal fun Plot(slots: List<Slot>, cursor:State<Int>, options: Options, metric
                     if(!cursor && !extreme && !repeated && Feature.SPARSE in features && a!=null && b!=null &&
                         (v in min(a,b)..max(a,b)) && abs(v-a)<3) return
                     val caption=if(metric==Metric.SNOWFALL) (v/10.0).fmt() else v.number()
-                    text(caption,labelX,y(v)+(if(second) -sign else sign)*15*d,
-                        if(extreme) (if(v==maxValue) Color(0xffed893e) else blue) else tint,if(extreme) font+2 else font)
+                    val dir=if(second) -sign else sign
+                    val sizeSp=if(extreme) font+2 else font
+                    val width=if(space==null) cell-2*d else min(cell*1.85f,max(cell-2*d,27*d))
+                    var center=y(v)+dir*15*d
+                    if(space!=null) {
+                        val m=labels.measure(caption,sizeSp*d,width)
+                        val tx=labelX.coerceIn(m.half,size.width-m.half)
+                        center=space.place(tx,center,m.half+1.5f*d,m.size+3*d,dir,bottom+28*d) ?: return
+                    }
+                    text(caption,labelX,center,
+                        if(extreme) (if(v==maxValue) Color(0xffed893e) else blue) else tint,sizeSp,width)
                 }
                 main?.let { label(it,false,color) }
                 other?.let { label(it,true,secondary) }
@@ -620,6 +660,10 @@ internal fun Plot(slots: List<Slot>, cursor:State<Int>, options: Options, metric
         // column needs a new tint; grouped curve labels can straddle two columns.
         val rowsLayer=obtainGraphicsLayer()
         rowsLayer.record { slots.indices.forEach { details(it,active=false,focused=false) } }
+        val readings=if(lens) slots.map { slot -> lazy {
+            val time=if(slot.day) slot.w.format("EEE, d MMM") else slot.w.format("dd.MM · HH:mm")
+            time to units.reading(metric,slot)
+        } } else emptyList()
         onDrawBehind {
             val selected=cursor.value
             val focus=selected.coerceAtLeast(0)
@@ -635,7 +679,29 @@ internal fun Plot(slots: List<Slot>, cursor:State<Int>, options: Options, metric
                 clipRect(left=focus*cell,right=(focus+1)*cell,clipOp=ClipOp.Difference) { drawLayer(rowsLayer) }
                 details(focus,active=selected>=0,focused=true)
             } else drawLayer(rowsLayer)
-            if(options.on(1)) slots.indices.forEach { lineLabels(it,selected) }
+            if(present in slots.indices) {
+                val yy=size.height-(if(shortHours) 20 else 25)*d
+                drawRoundRect(accent.copy(alpha=.17f),Offset(present*cell,yy-(if(shortHours) 12 else 19)*d),
+                    Size(cell,(if(shortHours) 24 else 38)*d),CornerRadius(6*d))
+                drawLine(accent,Offset(cx(present)-cell*.26f,size.height-5*d),Offset(cx(present)+cell*.26f,size.height-5*d),2*d)
+            }
+            if(options.on(1)) {
+                space?.reset()
+                if(space!=null && focus in slots.indices) lineLabels(focus,selected)
+                slots.indices.forEach { if(space==null || it!=focus) lineLabels(it,selected) }
+            }
+            val index=enlarged.intValue
+            readings.getOrNull(index)?.value?.let { (title,value) ->
+                val width=min(165*d,size.width*.48f)
+                val x=if(cx(index)<size.width/2) size.width-width/2-3*d else width/2+3*d
+                val origin=Offset(x-width/2,2*d)
+                val bounds=Size(width,60*d)
+                val radius=CornerRadius(12*d)
+                drawRoundRect(if(dark) Color(0xff112338) else Color.White,origin,bounds,radius)
+                drawRoundRect(accent,origin,bounds,radius,style=Stroke(1.5f*d))
+                text(title,x,17*d,ink,14f,width-12*d)
+                text(value,x,42*d,accent,23f,width-12*d)
+            }
         }
     })
 }

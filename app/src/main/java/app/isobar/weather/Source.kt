@@ -86,6 +86,21 @@ internal fun Map<String,*>.previousUpdate(currentStamp:Long,decode:(String)->For
     return null
 }
 
+internal fun Map<String,*>.restoreReports(suffix:String,existing:Report?,decode:(String)->Forecast):Pair<Report?,Report?> {
+    val current=cachedReport("",existing,decode)
+    val stamp=this["updated"] as? Long ?: 0L
+    if(current==null) {
+        val favorite=cachedReport(suffix,null,decode)
+        val old=previousUpdate(stamp,decode)
+        val best=listOfNotNull(favorite,old).maxByOrNull { it.stamp }
+        return best to old?.takeIf { best!=null && it.stamp<best.stamp }
+    }
+    if(existing!=null) return current to null
+    val features=Features.decode(this["features"] as? String)
+    val loadOld=current.stamp>stamp || Feature.PREVIOUS in features || Feature.BRIEF in features
+    return current to if(loadOld) previousUpdate(current.stamp,decode) else null
+}
+
 internal fun Report.fresh(now:Long=System.currentTimeMillis()):Boolean {
     val time=forecast.now.time
     return now-stamp in 0..3599999 && time.toLocalDate()==Instant.ofEpochMilli(now).atZone(time.zone).toLocalDate()
@@ -97,17 +112,29 @@ interface WeatherSource {
     fun decode(raw: String): Forecast
 }
 
-// The overlay, short forecast extension and model comparison may request the same
-// run concurrently. Only share in-flight work; subsequent refreshes remain explicit.
+// The screen and JobServices share a process. Keep no Activity or service references.
+internal val forecasts=ForecastDownloads(CoroutineScope(SupervisorJob()+Dispatchers.IO),OpenMeteo)
+
 internal class ForecastDownloads(private val scope:CoroutineScope,private val source:WeatherSource) {
     private val active=mutableMapOf<Pair<String,ForecastModel>,Deferred<Report>>()
+    private val recent=linkedMapOf<Pair<String,ForecastModel>,Report>()
 
-    suspend fun get(place:City,mode:ForecastModel):Report {
+    suspend fun get(place:City,mode:ForecastModel,reuse:Boolean=false):Report {
         val key=place.key to mode
         val task=synchronized(active) {
-            active[key]?.takeUnless { it.isCompleted } ?: scope.async(Dispatchers.IO,start=CoroutineStart.LAZY) {
+            active[key]?.takeUnless { it.isCompleted }?.let { return@synchronized it }
+            val now=System.currentTimeMillis()
+            recent.entries.removeAll { now-it.value.stamp !in 0L until BACKGROUND_REUSE_MS }
+            if(reuse) recent[key]?.takeIf { it.fresh(now) }?.let { return it }
+            scope.async(Dispatchers.IO,start=CoroutineStart.LAZY) {
                 val raw=source.fetch(place,mode)
-                Report(raw,source.decode(raw),System.currentTimeMillis())
+                val result=Report(raw,source.decode(raw),System.currentTimeMillis())
+                synchronized(active) {
+                    recent.remove(key)
+                    recent[key]=result
+                    if(recent.size>ForecastModel.entries.size) recent.remove(recent.keys.first())
+                }
+                result
             }.also { job ->
                 active[key]=job
                 job.invokeOnCompletion { synchronized(active) { active.remove(key,job) } }
@@ -117,13 +144,35 @@ internal class ForecastDownloads(private val scope:CoroutineScope,private val so
     }
 }
 
+internal class HttpFailure(val code:Int,val retryAfter:Long?):java.io.IOException("HTTP $code")
+
+internal fun retryDelay(error:Exception,attempt:Int):Long? {
+    if(attempt !in 0..1 || error !is java.io.IOException || error is javax.net.ssl.SSLException) return null
+    val pause=if(attempt==0) 5000L else 20000L
+    if(error !is HttpFailure) return pause
+    if(error.code !in listOf(408,429,500,502,503,504)) return null
+    val minimum=if(error.code==429) 60000L else pause
+    return maxOf(minimum,error.retryAfter ?: 0L).takeIf { it<=120000 }
+}
+
+internal data class Retry(val attempt:Int,val delayMillis:Long)
+
 object OpenMeteo : WeatherSource {
     internal fun get(url: String): String {
         val connection = URL(url).openConnection() as HttpURLConnection
         connection.connectTimeout = 8000
         connection.readTimeout = 12000
-        connection.setRequestProperty("User-Agent","IsobarAndroid/1.4-dev (+https://github.com/SlamTGK/Isobar)")
-        return try { connection.inputStream.bufferedReader().use { it.readText() } }
+        connection.setRequestProperty("User-Agent","IsobarAndroid (+https://github.com/SlamTGK/Isobar)")
+        return try {
+            val status=connection.responseCode
+            if(status>=400) {
+                val header=connection.getHeaderField("Retry-After")
+                val after=header?.toLongOrNull()?.coerceIn(0,121)?.times(1000)
+                    ?: header?.let { connection.getHeaderFieldDate("Retry-After",Long.MAX_VALUE)-System.currentTimeMillis() }
+                throw HttpFailure(status,after)
+            }
+            connection.inputStream.bufferedReader().use { it.readText() }
+        }
         finally { connection.disconnect() }
     }
 
@@ -183,7 +232,8 @@ object OpenMeteo : WeatherSource {
         val h = json.getJSONObject("hourly")
         val hours = List(h.getJSONArray("time").length()) { read(h, it) }
         val current=read(json.getJSONObject("current"))
-        require(hours.size >= 24 && (current.temp!=null || hours.any { it.time>=current.time && it.temp!=null }))
+        require(hours.size>=24 && hours.any { it.time>=current.time && it.temp!=null })
+        require((1 until hours.size).all { hours[it].time>hours[it-1].time })
         return Forecast(current, hours)
     }
 }
@@ -191,7 +241,7 @@ object OpenMeteo : WeatherSource {
 class ScreenModel(app: Application) : AndroidViewModel(app) {
     val prefs = app.getSharedPreferences("weather", 0)
     val source: WeatherSource = OpenMeteo
-    private val downloads=ForecastDownloads(viewModelScope,source)
+    private val downloads=forecasts
     var city by mutableStateOf(prefs.place().copy(region=prefs.getString("region",null).orEmpty()))
         private set
     var favorites by mutableStateOf(runCatching {
@@ -202,6 +252,8 @@ class ScreenModel(app: Application) : AndroidViewModel(app) {
     var selectedModel by mutableStateOf(prefs.source())
         private set
     var retryModel = selectedModel
+    internal var retry by mutableStateOf<Retry?>(null)
+        private set
     var reports by mutableStateOf<Map<ForecastModel,Report>>(emptyMap())
         private set
     var comparing by mutableStateOf(false)
@@ -255,7 +307,7 @@ class ScreenModel(app: Application) : AndroidViewModel(app) {
         val oldCity=city
         val oldModel=selectedModel
         val edit=prefs.edit()
-        if(changed) {
+        if(changed || stamp<updated && stamp<=prefs.getLong("updatedPrevious",0)) {
             previousReport=null
             edit.remove("cachePrevious").remove("updatedPrevious")
         } else if(stamp>updated) {
@@ -306,7 +358,8 @@ class ScreenModel(app: Application) : AndroidViewModel(app) {
 
     fun resumeForecast() {
         if(prefs.getLong("widgetStamp",0)>updated) refresh(initial=true)
-        else if(reports[selectedModel]?.fresh()!=true) refresh()
+        else if(reports[selectedModel]?.fresh()!=true && (retry==null || Feature.RETRY !in Features.decode(prefs.getString("features",null))))
+            refresh()
     }
 
     private suspend fun cached(suffix:String,existing:Report?=null):Report? = withContext(Dispatchers.IO) {
@@ -344,32 +397,47 @@ class ScreenModel(app: Application) : AndroidViewModel(app) {
 
     fun compare(force:Boolean=false) {
         if (loading || comparing) return
+        if(!force && message.isNotEmpty() && retryCity.key==city.key && retryModel==selectedModel) return
         val place=city
         comparing=true
         comparisonJob=viewModelScope.launch {
             try {
                 val target=data?.now?.time?.toInstant()
                 val models=availableModels()
-                val sync=force || target==null || epoch()-target.epochSecond>=900 ||
-                    reports.any { (mode,r) -> mode in models && (r.forecast.now.time.toInstant()!=target || !r.fresh()) }
+                val journal=Journal.get(getApplication())
+                val main=selectedModel
+                val memory=reports
+                val savedReports=withContext(Dispatchers.IO) {
+                    val snapshot=prefs.all
+                    models.associateWith { mode ->
+                        val best=listOfNotNull(memory[mode],journal.cached(place,mode)).maxByOrNull { it.stamp }
+                        snapshot.cachedReport(if(mode==main) "" else mode.suffix(place),best,source::decode)
+                    }
+                }
+                val aligned=target!=null && savedReports.values.all { it!=null && it.fresh() && it.forecast.now.time.toInstant()==target }
+                val sync=target==null || !aligned && epoch()-target.epochSecond>=900
                 coroutineScope {
                     models.forEach { mode ->
                         launch load@{
-                            val best=listOfNotNull(reports[mode],Journal.get(getApplication()).cached(place,mode)).maxByOrNull { it.stamp }
-                            val saved=cached(if(mode==selectedModel) "" else mode.suffix(place),best)
+                            val saved=savedReports[mode]
                             if(saved!=null && saved.stamp>(reports[mode]?.stamp ?: 0)) {
                                 if(mode==selectedModel) display(place,saved,mode)
                                 else reports=reports+(mode to saved)
                             }
                             // An automatic comparison immediately after refresh must not rotate the
                             // main forecast a second time just because other models are out of sync.
-                            if (saved?.fresh()==true && saved.forecast.now.time.toInstant()==target &&
-                                (!sync || (!force && mode==selectedModel && System.currentTimeMillis()-saved.stamp<60000))) return@load
+                            if (!force && saved?.fresh()==true && saved.forecast.now.time.toInstant()==target &&
+                                (!sync || System.currentTimeMillis()-saved.stamp<60000)) return@load
                             val report=try { downloads.get(place,mode) }
                                 catch (e: CancellationException) { throw e }
                                 catch (_: Exception) { return@load }
-                            if (mode==selectedModel) display(place,report,mode)
-                            else reports=reports+(mode to report)
+                            if (mode==selectedModel) {
+                                display(place,report,mode)
+                                if(retryCity.key==place.key && retryModel==mode) {
+                                    message=""
+                                    retry=null
+                                }
+                            } else reports=reports+(mode to report)
                         }
                     }
                 }
@@ -382,31 +450,30 @@ class ScreenModel(app: Application) : AndroidViewModel(app) {
             else ForecastModel.entries.filter { it.ordinal<3 || it==selectedModel }
     }
 
-    fun refresh(place: City = city, initial: Boolean = false, mode: ForecastModel=selectedModel) {
+    fun refresh(place: City = city, initial: Boolean = false, mode: ForecastModel=selectedModel,attempt:Int=0) {
         if (loading) return
         comparisonJob?.cancel()
         retryCity=place
         retryModel=mode
+        retry=null
         loading = true
         message = ""
         viewModelScope.launch {
             try {
                 if (initial || place.key!=city.key || mode!=selectedModel) {
-                    val saved=if (initial) cached("") else
-                        cached(mode.suffix(place),reports[mode]?.takeIf { city.key==place.key })
-                    if (saved!=null) {
-                        if(initial && data==null) {
-                            // Restore both visible runs together, so the graph only builds
-                            // once. A newer widget cache also needs the old run before display().
-                            val features=Features.decode(prefs.getString("features",null))
-                            if(saved.stamp>updated || Feature.PREVIOUS in features || Feature.BRIEF in features) {
-                                previousReport=withContext(Dispatchers.IO) {
-                                    prefs.all.previousUpdate(saved.stamp,source::decode)
-                                }
-                            }
+                    val existing=reports[mode]?.takeIf { city.key==place.key }
+                    val saved=if(initial) {
+                        // Read both visible runs from one snapshot, including a newer widget update.
+                        val (current,old)=withContext(Dispatchers.IO) {
+                            prefs.all.restoreReports(mode.suffix(place),existing,source::decode)
                         }
+                        if(data==null) previousReport=old
+                        current
+                    } else cached(mode.suffix(place),existing)
+                    if (saved!=null) {
+                        val recovered=initial && saved.stamp<updated
                         display(place,saved,mode)
-                        if (saved.forecast.now.sun!=null && saved.raw.contains("\"snow_depth\"") && saved.fresh()) return@launch
+                        if (!recovered && saved.forecast.now.sun!=null && saved.raw.contains("\"snow_depth\"") && saved.fresh()) return@launch
                     }
                 }
                 display(place,downloads.get(place,mode),mode)
@@ -414,6 +481,8 @@ class ScreenModel(app: Application) : AndroidViewModel(app) {
                 throw e
             } catch (e: Exception) {
                 message = "Не удалось обновить прогноз: ${place.name} · ${mode.label}"
+                if(place.key==city.key && mode==selectedModel && Feature.RETRY in Features.decode(prefs.getString("features",null)))
+                    retry=retryDelay(e,attempt)?.let { Retry(attempt+1,it) }
             } finally { loading = false }
         }
     }

@@ -119,7 +119,7 @@ internal fun Agreement(model:ScreenModel,target:Slot?,hourly:Boolean,mode:Mode,s
     }
     if(range.size<2) return
     val low=range.min();val high=range.max()
-    val level=when { high-low<=2 -> "высокое";high-low<=WIDE_SPREAD -> "среднее";else -> "низкое" }
+    val level=agreementLevel(high-low)
     Text("Согласие моделей (${range.size}): $level · ${units.temp(low).deg()}…${units.temp(high).deg()}"+if(target?.day==true) " днём" else "",
         fontSize=13.sp,color=MaterialTheme.colorScheme.primary)
 }

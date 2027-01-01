@@ -265,7 +265,9 @@ private fun Overview(model:ScreenModel,rows:List<Point>,selected:String?,lead:In
         TextButton(settings) { Text("Настроить сбор данных") }
     } else {
         if(metric==Field.TEMP && selected!=null) ComparisonChart(lists.first(),model,selected,lead,days,zone,rows)
-        RatingCards(lists.first(),units,zone,model,lead)
+        val split=metric==Field.TEMP && selected!=null && Feature.CONDITIONS in Features.decode(model.prefs.getString("features",null))
+        val wet=if(split) remember(rows,selected) { rows.wetObservations(requireNotNull(selected)) } else null
+        RatingCards(lists.first(),units,zone,model,lead,wet)
     }
     if(metric!=null) Coverage(rows,selected,lead,metric,models,days)
     AccuracyHelp("Как сравниваем","В обзоре — строго общие часы. В подборе сначала исключаем редкие источники. Срок на телефоне отсчитывается от загрузки с округлением вверх до часа. Допуск METAR ±15 мин, личные отметки ±30 мин. Для сухого часа нужна отметка за весь интервал, для вероятности — количество осадков. Подсказанные ответы о небе и осадках не участвуют в рейтинге.")

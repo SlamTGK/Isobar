@@ -23,6 +23,35 @@ class ForecastDownloadsTest {
         override fun search(query:String)=emptyList<City>()
     }
 
+    @Test fun backgroundWorkKeepsOriginalTimestampAndManualRefreshBypassesCache()=runBlocking {
+        val pool=ForecastDownloads(this,source { "run ${calls.get()}" })
+        val first=pool.get(city,model)
+        assertSame(first,pool.get(city,model,true))
+        assertNotSame(first,pool.get(city,ForecastModel.ICON,true))
+        val second=pool.get(city,model)
+        assertSame(second,pool.get(city,model,true))
+        assertEquals(3,calls.get())
+    }
+
+    @Test fun recentReportsStayBoundedAcrossCities()=runBlocking {
+        val pool=ForecastDownloads(this,source { "ok" })
+        for(i in 0 until 200) pool.get(city.copy(lon=i*.01),model,true)
+        pool.get(city.copy(lon=0.0),model,true)
+        assertEquals(201,calls.get())
+    }
+
+    @Test fun retryOnlyTransientFailuresAndRespectServerDelay() {
+        assertEquals(5000L,retryDelay(java.net.UnknownHostException(),0))
+        assertEquals(20000L,retryDelay(java.net.SocketTimeoutException(),1))
+        assertNull(retryDelay(IOException(),2))
+        assertNull(retryDelay(javax.net.ssl.SSLException("invalid certificate"),0))
+        assertNull(retryDelay(IllegalArgumentException(),0))
+        assertNull(retryDelay(HttpFailure(404,null),0))
+        assertEquals(60000L,retryDelay(HttpFailure(429,null),0))
+        assertEquals(90000L,retryDelay(HttpFailure(503,90000),1))
+        assertNull(retryDelay(HttpFailure(503,121000),0))
+    }
+
     @Test fun concurrentRequestsShareWorkEvenIfOneScreenCloses()=runBlocking {
         val gate=CountDownLatch(1)
         val downloads=ForecastDownloads(this,source {

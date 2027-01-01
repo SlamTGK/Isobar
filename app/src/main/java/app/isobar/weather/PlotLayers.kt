@@ -93,6 +93,35 @@ internal fun Slot.lightSections():List<LightSection> {
 
 internal fun Slot.hourTick()=w.format(if(w.time.minute==0) "HH" else "HH:mm")
 
+internal fun List<Slot>.presentColumn(now:Long):Int {
+    val zone=firstOrNull()?.w?.time?.zone ?: return -1
+    val date=java.time.Instant.ofEpochSecond(now).atZone(zone).toLocalDate()
+    // A "now" sample can start partway through the hour, just before the next column.
+    return indexOfLast { slot ->
+        if(slot.day) slot.w.time.toLocalDate()==date
+        else now-slot.w.time.toEpochSecond() in 0L until slot.span*3600L
+    }
+}
+
+// Reserve space around the actual text, including its halo. The selected column
+// is placed first; neighbouring labels may move one line away from the curve.
+internal class LabelSpace {
+    private data class Box(val x:Float,val y:Float,val half:Float,val height:Float)
+    private val used=ArrayList<Box>()
+    fun reset()=used.clear()
+    fun place(x:Float,y:Float,half:Float,height:Float,dir:Int,limit:Float):Float? {
+        for(step in 0..1) {
+            val center=y+dir*step*height
+            if(center<height/2 || center>limit-height/2) continue
+            if(used.none { kotlin.math.abs(it.x-x)<half+it.half && kotlin.math.abs(it.y-center)<(height+it.height)/2 }) {
+                used.add(Box(x,center,half,height))
+                return center
+            }
+        }
+        return null
+    }
+}
+
 internal fun Slot.selectionKey()=if(day) w.time.toLocalDate().toString() else w.time.toInstant().toString()
 
 internal fun List<Slot>.selectedColumn(keys:List<String>,selected:String,now:Weather?,fixedDay:Boolean):Int {
@@ -154,10 +183,30 @@ internal fun Slot.withVariation(values:Map<Long,Double>):Slot {
 }
 
 internal const val WIDE_SPREAD=5.0
+internal fun agreementLevel(delta:Double)=when {
+    delta<=2.0 -> "высокое"
+    delta<=WIDE_SPREAD -> "среднее"
+    else -> "низкое"
+}
+
 internal data class Spread(val low:Int,val high:Int,val count:Int,val wide:Boolean) {
     fun label()="${low.deg()}…${high.deg()} ($count)"
 }
 internal data class Band(val main:Spread?,val night:Spread?)
+// For a daily extreme, a partial series might miss the peak entirely.
+internal fun Slot.agreement(reports:List<Forecast>):String {
+    fun part(day:Boolean):String {
+        val start=w.time.toLocalDate().atTime(if(day) 6 else 18,0).atZone(w.time.zone)
+        val hours=intervalHours(start)
+        val values=reports.mapNotNull { report ->
+            val samples=hours.map { report.byTime[it]?.temp ?: return@mapNotNull null }
+            if(day) samples.maxOrNull() else samples.minOrNull()
+        }
+        if(values.size<2) return "мало данных"
+        return "${agreementLevel(values.max()-values.min())} (${values.size})"
+    }
+    return "Согласие · день: ${part(true)} · ночь: ${part(false)}"
+}
 // Match the displayed calendar date or exact interval, even when an older report
 // starts on a different day or a model's first displayed hour has shifted.
 internal fun List<Slot>.alignedForecast(report:Forecast,now:Weather,previous:Boolean=false)=map { slot ->

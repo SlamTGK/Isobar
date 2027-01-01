@@ -89,6 +89,25 @@ class ReleaseReviewTest {
         assertSame(newest,prefs.cachedReport(suffix,newest) { error("Unexpected decode") })
     }
 
+    @Test fun restoreFromOneSnapshotWithBrokenOrMissingCaches() {
+        val suffix=ForecastModel.GFS.suffix(City("A",1.0,2.0))
+        val snapshot=mapOf("cache" to "main","updated" to 20L,
+            "cachePrevious" to "old","updatedPrevious" to 10L,"cache:other" to "unrelated","updated:other" to 99L)
+        val read=mutableListOf<String>()
+        fun decode(s:String):Forecast { read.add(s);require(s!="bad");return data }
+        assertNull(snapshot.restoreReports(suffix,null,::decode).second)
+        assertEquals(listOf("main"),read)
+        val widget=snapshot+mapOf("widgetCache" to "new","widgetStamp" to 30L)
+        val (current,old)=widget.restoreReports(suffix,null,::decode)
+        assertEquals("new",current!!.raw)
+        assertEquals("main",old!!.raw)
+        val damaged=widget+mapOf("widgetCache" to "bad","cache" to "bad")
+        assertEquals("old",damaged.restoreReports(suffix,null,::decode).first!!.raw)
+        assertNull((damaged+("cachePrevious" to "bad")).restoreReports(suffix,null,::decode).first)
+        val saved=damaged+mapOf("cache$suffix" to "saved","updated$suffix" to 20L)
+        assertEquals("saved",saved.restoreReports(suffix,null,::decode).first!!.raw)
+    }
+
     @Test fun graphClicksKeepInheritingTheCommonStyle() {
         val common=WidgetStyle(opacity=50,hours=48,minutes=180)
         val prefs=mapOf("widgets" to common.encode(),"widgetMetric:9" to "PRESSURE")

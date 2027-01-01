@@ -93,9 +93,7 @@ internal suspend fun Journal.update(city:City,models:List<ForecastModel>,cache:M
             val target=result[primary]?.forecast?.now?.time?.toInstant()
             result[m]=listOfNotNull(cache[m],cached(city,m)).filter {
                 it.fresh() && (target==null || it.forecast.now.time.toInstant()==target)
-            }.maxByOrNull { it.stamp } ?: OpenMeteo.fetch(city,m).let {
-                Report(it,OpenMeteo.decode(it),System.currentTimeMillis())
-            }
+            }.maxByOrNull { it.stamp } ?: forecasts.get(city,m,reuse=target==null)
         } catch(_:java.io.IOException) { continue } catch(_:org.json.JSONException) { continue }
         catch(_:IllegalArgumentException) { continue }
     }

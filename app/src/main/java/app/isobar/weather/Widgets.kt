@@ -214,12 +214,12 @@ class WidgetJob:JobService() {
             val start=System.currentTimeMillis()
             if(start-config.stamp(suffix) in 0L until minAge) continue
             if(WidgetConfig(prefs.all).target(id)!=target) continue
-            val raw=try {
-                withContext(Dispatchers.IO) { OpenMeteo.fetch(city,mode).also { OpenMeteo.decode(it) } }
+            val report=try {
+                forecasts.get(city,mode,reuse=true)
             } catch(e:CancellationException) { throw e } catch(_:Exception) { continue }
             val latest=WidgetConfig(prefs.all)
-            if(latest.target(id)==target && latest.stamp(suffix)==config.stamp(suffix))
-                prefs.storeBackground(suffix,raw,System.currentTimeMillis())
+            if(latest.target(id)==target && latest.stamp(suffix)==config.stamp(suffix) && latest.stamp(suffix)<report.stamp)
+                prefs.storeBackground(suffix,report.raw,report.stamp)
         }
     }
 }

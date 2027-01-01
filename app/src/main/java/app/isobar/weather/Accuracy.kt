@@ -238,6 +238,31 @@ internal fun ranking(points:List<Point>,observations:List<Point>,lead:Int,now:Lo
     return matches(points,facts,lead,field,models,since).commonRanks(field)
 }
 
+internal data class ErrorGroup(val title:String,val count:Int,val dates:Int,val mae:Double,val bias:Double)
+
+// Only split the common checks already used for the ranking. A missing weather
+// report is not evidence of dry conditions; the groups may overlap.
+internal fun List<Check>.byConditions(zone:java.time.ZoneId,wet:Set<Long>):List<ErrorGroup> {
+    val (day,night)=partition { java.time.Instant.ofEpochSecond(it.t).atZone(zone).hour in 6..17 }
+    return buildList {
+        fun addGroup(name:String,checks:List<Check>) {
+            if(checks.isEmpty()) return
+            add(ErrorGroup(name,checks.size,checks.map { it.t.date(zone) }.distinct().size,
+                checks.sumOf { abs(it.delta) }/checks.size,checks.sumOf { it.delta }/checks.size))
+        }
+        addGroup("День · 06–18",day)
+        addGroup("Ночь · 18–06",night)
+        addGroup("Мороз · ниже 0 °C",this@byConditions.filter { it.actual<0 })
+        addGroup("Жара · от 30 °C",this@byConditions.filter { it.actual>=30 })
+        addGroup("Осадки",this@byConditions.filter { it.observed in wet })
+    }
+}
+
+internal fun List<Point>.wetObservations(station:String)=asSequence().filter {
+    val rain=if(it.id.startsWith("@")) it.instantRain else it.rain
+    it.id==station && it.suggested and 2==0 && (rain ?: 0)>0
+}.map { it.t }.toSet()
+
 internal val weights=mapOf(Field.TEMP to 30,Field.RAIN to 30,Field.SKY to 20,Field.WIND to 10,
     Field.FOG to 5,Field.STORM to 5)
 internal data class Composite(val scores:List<Pair<ForecastModel,Double>>,val fields:List<Field>)
