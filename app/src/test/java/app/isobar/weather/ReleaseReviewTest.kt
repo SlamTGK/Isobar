@@ -108,6 +108,19 @@ class ReleaseReviewTest {
         assertEquals("saved",saved.restoreReports(suffix,null,::decode).first!!.raw)
     }
 
+    @Test fun fallbackPicksNewestReadableCopyWhenMainTimestampIsLost() {
+        val suffix=":city"
+        val snapshot=mapOf("cachePrevious" to "previous","updatedPrevious" to 20L,
+            "cache$suffix" to "favorite","updated$suffix" to 10L,"widgetStamp" to 50L,"widgetCache" to "broken")
+        fun decode(raw:String):Forecast { require(raw!="broken");return data }
+        val (recovered,old)=snapshot.restoreReports(suffix,null,::decode)
+        assertEquals("previous",recovered?.raw)
+        assertNull(old)
+        val (newer,previous)=(snapshot+("updated$suffix" to 30L)).restoreReports(suffix,null,::decode)
+        assertEquals("favorite",newer?.raw)
+        assertEquals("previous",previous?.raw)
+    }
+
     @Test fun graphClicksKeepInheritingTheCommonStyle() {
         val common=WidgetStyle(opacity=50,hours=48,minutes=180)
         val prefs=mapOf("widgets" to common.encode(),"widgetMetric:9" to "PRESSURE")

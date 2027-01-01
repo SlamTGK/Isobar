@@ -91,7 +91,7 @@ internal fun Map<String,*>.restoreReports(suffix:String,existing:Report?,decode:
     val stamp=this["updated"] as? Long ?: 0L
     if(current==null) {
         val favorite=cachedReport(suffix,null,decode)
-        val old=previousUpdate(stamp,decode)
+        val old=previousUpdate(if(stamp>0) stamp else Long.MAX_VALUE,decode)
         val best=listOfNotNull(favorite,old).maxByOrNull { it.stamp }
         return best to old?.takeIf { best!=null && it.stamp<best.stamp }
     }
@@ -464,8 +464,16 @@ class ScreenModel(app: Application) : AndroidViewModel(app) {
                     val existing=reports[mode]?.takeIf { city.key==place.key }
                     val saved=if(initial) {
                         // Read both visible runs from one snapshot, including a newer widget update.
-                        val (current,old)=withContext(Dispatchers.IO) {
-                            prefs.all.restoreReports(mode.suffix(place),existing,source::decode)
+                        val (restored,widgetStamp)=withContext(Dispatchers.IO) {
+                            val snapshot=prefs.all
+                            snapshot.restoreReports(mode.suffix(place),existing,source::decode) to
+                                (snapshot["widgetStamp"] as? Long ?: 0L)
+                        }
+                        val (current,old)=restored
+                        // A newer, unreadable widget entry would trigger another restore on
+                        // every resume. Keep any update that arrived during decoding.
+                        if(widgetStamp>(current?.stamp ?: 0L) && prefs.getLong("widgetStamp",0)==widgetStamp) {
+                            prefs.edit().remove("widgetCache").remove("widgetStamp").apply()
                         }
                         if(data==null) previousReport=old
                         current
