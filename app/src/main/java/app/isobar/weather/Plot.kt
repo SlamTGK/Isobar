@@ -180,12 +180,17 @@ internal fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Me
     val nextDay by rememberUpdatedState(openDay)
     val markRows=marks.maxOfOrNull { (it.symbols.size+1)/2 } ?: 0
     val markHeight=if(markRows>0) 4+markRows*11 else 0
+    val dailyAxis=slots.any { it.day }
     // Make room for the legends without shrinking an already compact graph.
     val legends=listOf(layers,ranges,old,marks).count { it.isNotEmpty() }
     val reduction = if(small) (if(metric in features.tall) 70 else 114) else
         (if (compact) 85 else if (bars) 63 else 38+min(legends,3)*14) - style.height
     val rowHeight = if(compact || bars || legends>0) 30 else 33
-    val axisSaving=if(shortHours) 12 else 0
+    val axisSaving=when {
+        shortHours -> 12
+        dailyAxis -> 5
+        else -> 0
+    }
     Canvas(Modifier.fillMaxWidth().height((275 - reduction - axisSaving + markHeight + rows.size*rowHeight + if (rain) 60 else 0).dp)
         .verticalSwipe(refresh).pointerInput(slots,openDay!=null) {
             var lastTap=-1
@@ -436,6 +441,11 @@ internal fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Me
             val yy = rowTop+j*rowHeight*d
             drawLine(line,Offset(0f,yy),Offset(size.width,yy),.6f*d)
         }
+        if(dailyAxis) {
+            val dividerY=size.height-44*d
+            drawLine(line,Offset(0f,dividerY),Offset(size.width,dividerY),.6f*d)
+        }
+        val firstMarkY=rowTop+(rows.size*rowHeight+if(dailyAxis) 11 else 6)*d
         slots.forEachIndexed { i, slot ->
             val w = slot.w
             val x = cx(i)
@@ -528,7 +538,7 @@ internal fun Plot(slots: List<Slot>, selected: Int, options: Options, metric: Me
                 symbols.forEachIndexed { j,mark ->
                     val pair=j%2==1 || j<symbols.lastIndex
                     val xx=if(!pair) x else x+(if(j%2==0) -.57f else .57f)*width
-                    drawMark(mark,Offset(xx,rowTop+(rows.size*rowHeight+6+j/2*11)*d),width,dark)
+                    drawMark(mark,Offset(xx,firstMarkY+j/2*11*d),width,dark)
                 }
             }
             if(hourly && !small && Feature.SUN_ROW in features) {
