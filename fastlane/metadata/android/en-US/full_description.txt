@@ -1,10 +1,9 @@
-Which forecast works best where you live? Isobar saves model forecasts in advance and checks them against measurements from a nearby METAR weather station or your own weather diary. See how far forecasts were off and how often a model matched the observed temperature within your chosen tolerance.
+Isobar is a weather app with interactive charts. See up to 72 hours or 15 days on a single screen, with one line connecting daytime highs and overnight lows. Double-tap a date to open its hourly forecast.
 
-Keep your preferred model, let Isobar pick a model for each weather variable, or try the experimental Smart Forecast, which blends temperatures from several models. The comparison tab checks whether these choices improved on the regular forecast for the same hours. Until there is enough history, Isobar uses your default model.
+• Compare two models, add wind and gusts, and show the previous forecast and the range of current model temperatures.
+• Mark frost, strong winds, thunderstorms, freezing precipitation, model disagreement and thaw-to-refreeze events on the chart.
+• Check forecasts saved in advance against METAR station readings or your weather diary. See errors and the share of forecasts within your chosen tolerance.
+• Choose a Regular forecast, the Best model by temperature, a Combined forecast or the experimental Smart Forecast. The Benefit tab shows whether forecast error fell against your default model for the same hours.
+• Save favourite places, customise widgets, alerts, quiet hours, colours and units, or explore the offline demo.
 
-• Interactive hourly charts up to 72 hours and day/night charts up to 15 days
-• Seven forecast options via Open-Meteo, with a second model overlay
-• Forecast verification history, a local weather diary, and export and import
-• Customizable home-screen widgets, weather alerts, colors, and units
-
-The app interface is in Russian. No ads or account required. Forecasts use Open-Meteo; optional station verification uses NOAA Aviation Weather Center. Your weather diary and verification results stay on your device.
+The interface is in Russian. No ads or account required. Forecasts and place search use Open-Meteo; station observations come from NOAA Aviation Weather Center. Diary entries and verification results stay on your device. You can export settings and history separately.
