@@ -177,7 +177,7 @@ internal fun ChartTools(model:ScreenModel,features:Features,metric:Metric,past:B
                             Toggle(item.title,item in features) { toggleFeature(item) }
                             val hint=when {
                                 !live && item in listOf(Feature.PREVIOUS,Feature.DISAGREEMENT) -> "Доступно в прогнозе города."
-                                item==Feature.PREVIOUS && model.previousReport==null -> "Появится после следующего обновления этой модели."
+                                item==Feature.PREVIOUS && !model.hasPreviousUpdate() -> "Появится после следующего обновления этой модели."
                                 else -> item.graphHint()
                             }
                             Text(hint,fontSize=12.sp,lineHeight=16.sp,color=colors.onSurfaceVariant)

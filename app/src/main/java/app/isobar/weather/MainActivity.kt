@@ -112,6 +112,9 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
     val palette=opt.style.colors(dark)
     val personal=personalForecast(model,Feature.ACCURACY in features && !model.demoMode)
     val data = if (model.demoMode) remember { demo() } else personal?.forecast ?: model.data
+    if(!model.demoMode && data!=null && (Feature.PREVIOUS in f || Feature.BRIEF in f)) {
+        LaunchedEffect(model.city.key,model.selectedModel,model.updated) { model.loadPreviousUpdate() }
+    }
     var accuracyTab by rememberSaveable(model.city.key) { mutableIntStateOf(-1) }
     var invite by remember { mutableStateOf(!prefs.getBoolean("accuracyInviteHidden",false)) }
     var confirm by remember(model.city) { mutableStateOf(false) }

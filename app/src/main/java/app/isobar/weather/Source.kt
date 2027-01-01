@@ -313,6 +313,19 @@ class ScreenModel(app: Application) : AndroidViewModel(app) {
         prefs.all.cachedReport(suffix,existing,source::decode)
     }
 
+    internal fun hasPreviousUpdate()=previousReport!=null ||
+        prefs.getLong("updatedPrevious",0L) in 1L until updated && prefs.contains("cachePrevious")
+
+    internal suspend fun loadPreviousUpdate() {
+        if(previousReport!=null || !hasPreviousUpdate()) return
+        val stamp=updated
+        val place=city.key
+        val mode=selectedModel
+        val previous=withContext(Dispatchers.IO) { prefs.all.previousUpdate(stamp,source::decode) }
+        if(updated==stamp && city.key==place && selectedModel==mode && previousReport==null)
+            previousReport=previous
+    }
+
     suspend fun overlay(mode: ForecastModel): Forecast? {
         val place=city
         val saved=cached(mode.suffix(place),reports[mode])
@@ -383,8 +396,13 @@ class ScreenModel(app: Application) : AndroidViewModel(app) {
                         cached(mode.suffix(place),reports[mode]?.takeIf { city.key==place.key })
                     if (saved!=null) {
                         if(initial && data==null) {
-                            previousReport=withContext(Dispatchers.IO) {
-                                prefs.all.previousUpdate(saved.stamp,source::decode)
+                            // Restore both visible runs together, so the graph only builds
+                            // once. A newer widget cache also needs the old run before display().
+                            val features=Features.decode(prefs.getString("features",null))
+                            if(saved.stamp>updated || Feature.PREVIOUS in features || Feature.BRIEF in features) {
+                                previousReport=withContext(Dispatchers.IO) {
+                                    prefs.all.previousUpdate(saved.stamp,source::decode)
+                                }
                             }
                         }
                         display(place,saved,mode)

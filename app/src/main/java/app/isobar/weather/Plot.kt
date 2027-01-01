@@ -518,26 +518,14 @@ internal fun Plot(slots: List<Slot>, cursor:State<Int>, options: Options, metric
             }
         }
         }
-        onDrawBehind {
-        val selected=cursor.value
-        val labelFocus=if(Feature.CURSOR in features) selected.coerceAtLeast(0) else selected
-        if (selected in slots.indices) drawRoundRect(highlight,
-            Offset(selected*cell,0f),Size(cell,size.height),CornerRadius(9*d))
-        drawLayer(background)
-        layerDots.getOrNull(selected.coerceAtLeast(0))?.forEach { (point,color) -> drawCircle(color,3*d,point) }
-        dots.getOrNull(selected)?.forEach { (point,color) ->
-            if(clear) drawCircle(color.copy(alpha=.24f),8*d,point)
-            drawCircle(color,3.5f*d,point)
-        }
-        slots.forEachIndexed { i, slot ->
-            val w = slot.w
+        val font=style.font.toFloat()
+        val cursorOnly=Feature.CURSOR in features
+        fun DrawScope.lineLabels(i:Int,selected:Int) {
             val x = cx(i)
-            val active = selected == i
-            val color = if (active) accent else ink
-            val font = style.font.toFloat()
-            val cursor=active || (selected<0 && i==0)
-            val show=cursor || Feature.CURSOR !in features
-            if (options.on(1) && show) {
+            val color = if (selected==i) accent else ink
+            val cursor=selected.coerceAtLeast(0)==i
+            val labelFocus=if(cursorOnly) selected.coerceAtLeast(0) else selected
+            if (options.on(1) && (cursor || !cursorOnly)) {
                 val (main,other)=values[i]
                 val sign=if(metric==Metric.WIND) 1 else -1
                 fun label(v:Int,second:Boolean,tint:Color) {
@@ -561,6 +549,12 @@ internal fun Plot(slots: List<Slot>, cursor:State<Int>, options: Options, metric
                 if (!bars && main==null && other==null && numbers.isNotEmpty())
                     text("—",x,bottom,faint,font)
             }
+        }
+        fun DrawScope.details(i:Int,active:Boolean,focused:Boolean) {
+            val slot=slots[i]
+            val w=slot.w
+            val x=cx(i)
+            val color=if(active) accent else ink
             if (rain || bars) {
                 val mm = w.mm
                 val baseline = if(bars) bottom else rowTop-6*d
@@ -580,7 +574,7 @@ internal fun Plot(slots: List<Slot>, cursor:State<Int>, options: Options, metric
                     }
                     drawRoundRect(wet.copy(alpha=.25f+.0075f*(w.chance ?: 30)),origin,bar,CornerRadius(3*d))
                     if (w.chance == null) drawLine(ink,origin,origin+Offset(bar.width,bar.height),d)
-                    if(show && (!bars || options.on(1))) text(amounts[i],x,origin.y-10*d,wet,if(bars) font else 11f)
+                    if((focused || !cursorOnly) && (!bars || options.on(1))) text(amounts[i],x,origin.y-10*d,wet,if(bars) font else 11f)
                 } else if (bars) {
                     drawLine(blue,Offset(x-cell*.28f,baseline),Offset(x+cell*.28f,baseline),2*d)
                 }
@@ -622,6 +616,26 @@ internal fun Plot(slots: List<Slot>, cursor:State<Int>, options: Options, metric
             text(ticks[i].second,
                 x,size.height-(if(shortHours) 20 else 15)*d,color,15f)
         }
+        // Rows and precipitation bars stay within their column. Only the focused
+        // column needs a new tint; grouped curve labels can straddle two columns.
+        val rowsLayer=obtainGraphicsLayer()
+        rowsLayer.record { slots.indices.forEach { details(it,active=false,focused=false) } }
+        onDrawBehind {
+            val selected=cursor.value
+            val focus=selected.coerceAtLeast(0)
+            if(selected in slots.indices) drawRoundRect(highlight,
+                Offset(selected*cell,0f),Size(cell,size.height),CornerRadius(9*d))
+            drawLayer(background)
+            layerDots.getOrNull(focus)?.forEach { (point,color) -> drawCircle(color,3*d,point) }
+            dots.getOrNull(selected)?.forEach { (point,color) ->
+                if(clear) drawCircle(color.copy(alpha=.24f),8*d,point)
+                drawCircle(color,3.5f*d,point)
+            }
+            if(focus in slots.indices && (selected>=0 || cursorOnly)) {
+                clipRect(left=focus*cell,right=(focus+1)*cell,clipOp=ClipOp.Difference) { drawLayer(rowsLayer) }
+                details(focus,active=selected>=0,focused=true)
+            } else drawLayer(rowsLayer)
+            if(options.on(1)) slots.indices.forEach { lineLabels(it,selected) }
         }
     })
 }
