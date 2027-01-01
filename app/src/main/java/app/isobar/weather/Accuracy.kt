@@ -68,8 +68,7 @@ internal fun Weather.point(m:ForecastModel,lead:Int,issued:Long):Point {
 internal fun snapshots(reports:Map<ForecastModel,Report>)=reports.flatMap { (m,r) ->
     val issued=r.stamp/1000
     horizons.drop(1).mapNotNull { lead ->
-        val start=issued+lead*3600L
-        r.forecast.hours.firstOrNull { it.time.toEpochSecond() in start until start+3600 }?.point(m,lead,issued)
+        r.forecast.byTime[r.forecast.leadTime(issued,lead)]?.point(m,lead,issued)
     } + r.forecast.now.point(m,0,issued)
 }
 

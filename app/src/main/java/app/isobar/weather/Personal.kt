@@ -213,9 +213,11 @@ internal fun PersonalPanel(model:ScreenModel,rows:List<Point>,selected:String?,z
         }
     }
     HorizontalDivider()
-    val target=remember(lead,zone,model.updated) {
-        if(lead==0) model.data?.now?.time ?: ZonedDateTime.now(zone)
-        else Instant.ofEpochSecond((epoch()+3599)/3600*3600+lead*3600L).atZone(zone)
+    val target=remember(lead,zone,model.updated,model.data) {
+        val forecast=model.data
+        if(forecast==null) ZonedDateTime.now(zone).plusHours(lead.toLong())
+        else if(lead==0) forecast.now.time
+        else Instant.ofEpochSecond(forecast.leadTime(epoch(),lead)).atZone(zone)
     }
     Text("Рекомендации · ${target.toEpochSecond().local(zone)}")
     Text("Срок ниже меняет только просмотр рекомендаций.",fontSize=13.sp)
@@ -272,21 +274,25 @@ internal fun personalForecast(model:ScreenModel,enabled:Boolean):PersonalResult?
         extendForecast(original,reports[ForecastModel.AUTO]?.takeIf { short && it.fresh() }?.forecast)
     }
     if(mode==0) return extended
-    val result by produceState<PersonalResult?>(null,city,extended,reports,models,model.comparing,model.personalRevision,mode,db.revision.intValue) {
-        value=null
-        if(model.comparing) return@produceState
-        value=withContext(Dispatchers.IO) {
-            val active=reports.filterKeys { it in models }
-            try {
-                db.rememberReports(city,active)
-                if(db.options.getBoolean("refresh",false)) db.collect(city,active)
-                else db.write(city,snapshots(active))
-            } catch(e:CancellationException) { throw e } catch(_:Exception) { /* use saved observations */ }
-            ensureActive()
-            try { db.calculate(city,active,primary,mode,true,extended) }
-            catch(e:CancellationException) { throw e }
-            catch(_:Exception) { extended.copy(problem="Не удалось рассчитать подбор. Показана основная модель.") }
+    // produceState retains its old value until the new coroutine starts. Never
+    // display another city's or model's result during that first composition.
+    return key(city.key,primary,mode,model.updated) {
+        val result by produceState<PersonalResult?>(null,extended,reports,models,model.comparing,model.personalRevision,db.revision.intValue) {
+            value=null
+            if(model.comparing) return@produceState
+            value=withContext(Dispatchers.IO) {
+                val active=reports.filterKeys { it in models }
+                try {
+                    db.rememberReports(city,active)
+                    if(db.options.getBoolean("refresh",false)) db.collect(city,active)
+                    else db.write(city,snapshots(active))
+                } catch(e:CancellationException) { throw e } catch(_:Exception) { /* use saved observations */ }
+                ensureActive()
+                try { db.calculate(city,active,primary,mode,true,extended) }
+                catch(e:CancellationException) { throw e }
+                catch(_:Exception) { extended.copy(problem="Не удалось рассчитать подбор. Показана основная модель.") }
+            }
         }
+        result ?: extended
     }
-    return result ?: extended
 }

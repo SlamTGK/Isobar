@@ -6,6 +6,11 @@ import java.time.LocalTime
 import java.time.ZonedDateTime
 
 class PlotLayersTest {
+    private fun List<Slot>.temperatureLabels(values:List<Int?>,selected:Int):Map<Int,Float> {
+        val labels=TemperatureLabels(this,values)
+        return indices.mapNotNull { i -> labels.position(i,selected)?.let { i to it } }.toMap()
+    }
+
     private val f=demo()
 
     @Test fun fogInAnIntervalSurvivesNoonAndPrecipitation() {

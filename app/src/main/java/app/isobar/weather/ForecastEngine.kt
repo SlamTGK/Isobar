@@ -46,7 +46,7 @@ internal fun Forecast.atCurrent(target:ZonedDateTime):Weather? {
 
 internal fun Forecast.temperatureAt(target:ZonedDateTime):Weather? {
     val t=target.toEpochSecond()
-    val start=Math.floorDiv(t,3600L)*3600
+    val start=hourAtOrBefore(t)
     val a=byTime[start]?.temp ?: return null
     val b=if(t==start) a else byTime[start+3600]?.temp ?: return null
     return Weather(target,a+(b-a)*(t-start)/3600.0,null,null,null,null,null,null,null,null,null)

@@ -49,10 +49,9 @@ internal fun ForecastEngine.trials(primary:ForecastModel,shown:Int):List<Trial> 
     val site=station ?: return emptyList()
     if(issue.isNotEmpty()) return emptyList()
     val zone=forecast.now.time.zone
-    val first=(now+3599)/3600*3600
     return buildList {
         for(lead in horizons) {
-            val w=if(lead==0) forecast.now else forecast.byTime[first+lead*3600L] ?: continue
+            val w=if(lead==0) forecast.now else forecast.byTime[forecast.leadTime(now,lead)] ?: continue
             val t=w.time.toEpochSecond()
             val f=frame(w)
             val values=f.variants().mapIndexed { i,w ->

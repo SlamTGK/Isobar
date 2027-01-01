@@ -22,6 +22,16 @@ data class Forecast(val now: Weather, val hours: List<Weather>) {
     // Absolute timestamps keep the two occurrences of a repeated local hour distinct.
     internal val byTime by lazy { hours.associateBy { it.time.toEpochSecond() } }
     internal val byDate by lazy { hours.groupBy { it.time.toLocalDate() } }
+    // One immutable forecast can feed the main plot, the corridor and several comparisons.
+    internal val daily by lazy { byDate.mapValues { (date, samples) -> lazy { aggregateDay(date,samples) } } }
+
+    // The provider's hourly grid need not start on the hour in UTC.
+    internal fun hourAtOrBefore(t:Long):Long {
+        val anchor=hours.firstOrNull()?.time?.toEpochSecond() ?: 0L
+        return t-Math.floorMod(t-anchor,3600L)
+    }
+
+    internal fun leadTime(issued:Long,lead:Int)=hourAtOrBefore(issued+3599)+lead*3600L
 }
 internal fun Int?.isFog()=this==45 || this==48
 internal val Weather.strongWind get()=(speed ?: 0.0)>=15.0
@@ -44,7 +54,9 @@ fun List<Slot>.rainPeak(): Double? = mapNotNull { it.w.mm }.maxOrNull()
 enum class Mode(val label: String) {
     MIX("Сейчас + часы + дни"), SINGLE("День и ночь"),
     DOUBLE("Две линии"), SMALL("Две линии · сдвиг ¼"),
-    HALF("Две линии · сдвиг ½"), HOURS("Часы + дни"), NOW_DAYS("Сейчас + дни")
+    HALF("Две линии · сдвиг ½"), HOURS("Часы + дни"), NOW_DAYS("Сейчас + дни");
+
+    internal val firstDay get()=if(this==MIX || this==HOURS || this==NOW_DAYS) 1 else 0
 }
 
 fun Slot.sameInterval(other: Slot) = day==other.day && if(day)
@@ -111,9 +123,10 @@ private fun Forecast.hourlySlots(t:ZonedDateTime,step:Int,period:Int)=
 internal fun Forecast.atHour(start:ZonedDateTime,span:Int):Slot? =
     byTime[start.toEpochSecond()]?.let { interval(start,span,it) }
 
-internal fun Forecast.daySlot(date:LocalDate):Slot? {
+internal fun Forecast.daySlot(date:LocalDate):Slot? = daily[date]?.value
+
+private fun Forecast.aggregateDay(date:LocalDate,samples:List<Weather>):Slot {
     val midnight=date.atStartOfDay(now.time.zone)
-    val samples=byDate[date] ?: return null
     val day=samples.filter { it.time.hour in 6..17 }
     val night=samples.filter { it.time.hour>=18 } +
         byDate[date.plusDays(1)].orEmpty().filter { it.time.hour<6 }
@@ -143,7 +156,7 @@ fun Forecast.timeline(hourly: Boolean, mode: Mode, step: Int, period: Int = if (
         }
     }
     if (mode==Mode.NOW_DAYS) slots.add(Slot(now))
-    for (i in (if (mixed || mode==Mode.NOW_DAYS) 1 else 0) until period) {
+    for (i in mode.firstDay until period) {
         daySlot(today.plusDays(i.toLong()))?.let(slots::add)
     }
     return slots

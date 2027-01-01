@@ -20,6 +20,12 @@ internal fun Forecast.match(target: Slot?, hourly: Boolean, mode: Mode, step: In
                             fixedDay:Boolean=false): Slot? {
     if (target==null) return Slot(now)
     if(fixedDay) return atHour(target.w.time,target.span)
+    if(target.day) {
+        val date=target.w.time.toLocalDate()
+        val today=now.time.toLocalDate()
+        if(hourly || date.toEpochDay()-today.toEpochDay() !in mode.firstDay.toLong() until period.toLong()) return null
+        return daySlot(date)
+    }
     return timeline(hourly,mode,step,period).firstOrNull(target::sameInterval)
 }
 

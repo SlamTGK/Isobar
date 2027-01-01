@@ -42,6 +42,12 @@ private val rounded = RoundedCornerShape(22.dp)
 private val mapAvailable = false
 private val colors @Composable get() = MaterialTheme.colorScheme
 
+// A separate restart scope keeps cursor-dependent text from recomposing the whole chart.
+@Composable
+private fun CursorContent(content:@Composable ()->Unit) {
+    content()
+}
+
 @Composable
 fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
     val prefs = model.prefs
@@ -50,7 +56,7 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
     var draftDemo by rememberSaveable { mutableStateOf(model.demoMode) }
     var regularHourly by rememberSaveable { mutableStateOf(prefs.getBoolean("hourly",false)) }
     var dayKey by rememberSaveable(model.city.key,model.demoMode) { mutableStateOf("") }
-    val date=dayKey.takeIf { it.isNotEmpty() }?.let(LocalDate::parse)
+    val date=remember(dayKey) { dayKey.takeIf { it.isNotEmpty() }?.let(LocalDate::parse) }
     val fixedDay=date!=null
     var eachHour by rememberSaveable { mutableStateOf(false) }
     val hourly=regularHourly || fixedDay
@@ -153,13 +159,23 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                 else if(data!=null) second?.let { slots.alignedForecast(it,data.now) }.orEmpty() else emptyList()
             }
             val layerColor=if(dark) Color(0xbaffaddb) else Color(0xba99215f)
-            fun Slot.id() = if(day) w.time.toLocalDate().toString() else w.time.toInstant().toString()
-            val selected=if(settings) previewSelection else selection
-            val index = slots.indexOfFirst { it.id()==selected || (selected.isEmpty() && it.w==data?.now) }
-                .let { if(it<0 && fixedDay && slots.isNotEmpty()) 0 else it }
-            val current = slots.getOrNull(index) ?: data?.let { Slot(it.now) }
-            val provider=remember(personal,current,model.selectedModel,personalMode) { origin(model.selectedModel,personal,current,personalMode) }
+            val keys=remember(slots) { slots.map { it.selectionKey() } }
+            // Read the cursor only in the summary, active legends and drawing pass.
+            val cursor=remember(slots,data,settings,fixedDay) {
+                derivedStateOf { slots.selectedColumn(keys,if(settings) previewSelection else selection,data?.now,fixedDay) }
+            }
+            val provider by remember(personal,model.selectedModel,personalMode,cursor,data) {
+                val base=model.selectedModel
+                val current=lazy { origin(base,personal,data?.let { Slot(it.now) },personalMode) }
+                val byColumn=if(personal==null) emptyList() else slots.map { slot ->
+                    lazy { origin(base,personal,slot,personalMode) }
+                }
+                derivedStateOf(structuralEqualityPolicy()) {
+                    if(byColumn.isEmpty()) current.value else byColumn.getOrNull(cursor.value)?.value ?: current.value
+                }
+            }
             val scroll = rememberScrollState()
+            val atTop by remember(scroll) { derivedStateOf(structuralEqualityPolicy()) { scroll.value==0 } }
             val scope = rememberCoroutineScope()
             fun toDays() {
                 selection=dayKey
@@ -221,8 +237,9 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                     Column(Modifier.weight(1f).clickable(enabled=!model.loading) { search=true }.padding(start=if(narrow) 4.dp else 10.dp)) {
                         Text(if(model.demoMode) "Демопрогноз ▾" else "${model.city.name} ▾",
                             fontSize=if(narrow) 18.sp else 22.sp,fontWeight=FontWeight.Bold,maxLines=1,overflow=TextOverflow.Ellipsis,color=colors.onSurface)
-                        val stamp = data?.let { Instant.ofEpochMilli(model.updated).atZone(it.now.time.zone)
-                            .format(DateTimeFormatter.ofPattern("dd.MM · HH:mm")) }
+                        val stamp = remember(data,model.updated) { data?.let {
+                            Instant.ofEpochMilli(model.updated).atZone(it.now.time.zone).format(DateTimeFormatter.ofPattern("dd.MM · HH:mm"))
+                        } }
                         Text(when {
                             model.demoMode -> "Тестовые данные"
                             model.loading -> "Обновление…"
@@ -270,7 +287,8 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                     }
                 }
                 val preview=page==SettingsPage.GRAPH || page==SettingsPage.STYLE || page==SettingsPage.UNITS
-                if(current!=null && data!=null && (!settings || preview)) {
+                if(data!=null && (!settings || preview)) {
+                    fun current()=slots.getOrNull(cursor.value) ?: Slot(data.now)
                     if (!settings && !wide) {
                         val swipe = if(model.demoMode || model.loading || model.favorites.neighbor(model.city,true)==null)
                             Modifier else Modifier.pointerInput(model.city,model.favorites) {
@@ -285,17 +303,18 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                                 }) { _,dx -> distance+=dx }
                             }
                         Box(header.then(swipe)) {
-                            Summary(current,index,data,slots.size,expanded,units,palette.night,opt.style.icons,Feature.COMPACT in f,
+                            Summary(cursor,slots,data,expanded,units,palette.night,opt.style.icons,Feature.COMPACT in f,
                                 snapshot?.site.takeUnless { past },{ expanded=!expanded }) { i ->
                                 if(i<0 && fixedDay) {
                                     dayKey=""
                                     selection=""
-                                } else selection=slots.getOrNull(i)?.id().orEmpty()
+                                } else selection=keys.getOrNull(i).orEmpty()
                             }
                         }
-                        if(!model.demoMode && !past && Feature.ACCURACY in f) {
-                            if(Feature.AGREEMENT in f) Agreement(model,current.takeUnless { it.w===data.now },hourly,opt.mode,step,period,units,fixedDay)
-                            if(Feature.QUICK in f && current.w===data.now) {
+                        if(!model.demoMode && !past && Feature.ACCURACY in f &&
+                            (Feature.AGREEMENT in f || Feature.QUICK in f)) CursorContent {
+                            if(Feature.AGREEMENT in f) Agreement(model,current().takeUnless { it.w===data.now },hourly,opt.mode,step,period,units,fixedDay)
+                            if(Feature.QUICK in f && current().w===data.now) {
                                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                                     Text("Погода совпадает?",Modifier.weight(1f),fontSize=14.sp)
                                     TextButton({confirm=true;accuracyTab=1}) { Text("✓ Да") }
@@ -337,11 +356,13 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                                             fontSize=14.sp,fontWeight=FontWeight.SemiBold)
                                     }
                                 } else Text(heading,Modifier.weight(1f),color=colors.primary,fontSize=14.sp,fontWeight=FontWeight.SemiBold)
-                                Text(when {
-                                    metric!=Metric.TEMP -> units.reading(metric,current)
-                                    !opt.on(2) || slots.all { it.w.mm==0.0 } -> units.degrees
-                                    else -> "${units.degrees}  /  ${units.rainLabel}"
-                                },Modifier.padding(vertical=4.dp),color=colors.onSurfaceVariant,fontSize=13.sp)
+                                CursorContent {
+                                    Text(when {
+                                        metric!=Metric.TEMP -> units.reading(metric,current())
+                                        !opt.on(2) || slots.all { it.w.mm==0.0 } -> units.degrees
+                                        else -> "${units.degrees}  /  ${units.rainLabel}"
+                                    },Modifier.padding(vertical=4.dp),color=colors.onSurfaceVariant,fontSize=13.sp)
+                                }
                             }
                             if(date!=null && !settings) {
                                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
@@ -354,10 +375,12 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                             if(regularHourly && !settings && Feature.HISTORY in f) {
                                 Row(verticalAlignment=Alignment.CenterVertically) {
                                     TextButton({history=!history; selection=""}) { Text(if(past) "К прогнозу" else "Сегодня и вчера") }
-                                    if(past) Text("┄ Вчера · "+(overlay.getOrNull(index)?.let { units.reading(metric,it) } ?: "выберите час"),color=layerColor,fontSize=13.sp)
+                                    if(past) CursorContent {
+                                        Text("┄ Вчера · "+(overlay.getOrNull(cursor.value)?.let { units.reading(metric,it) } ?: "выберите час"),color=layerColor,fontSize=13.sp)
+                                    }
                                 }
                             }
-                            val plots=listOf(metric)+f.stacked.filter { it!=metric }
+                            val plots=remember(metric,f.stacked) { listOf(metric)+f.stacked.filter { it!=metric } }
                             val lines=remember(slots,graphLayers,metric,dark) {
                                 val tints=graphColors(dark)
                                 val paired=GraphLayer.WIND in graphLayers && GraphLayer.GUST in graphLayers
@@ -399,55 +422,62 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                                 }
                                 remember(points) { slots.map { it.withVariation(points) } }
                             } else slots
-                            val focus=index.takeIf { it>=0 } ?: 0
-                            val sun=slots.getOrNull(focus)?.w?.sun?.takeIf { hourly && Feature.SUN_ROW in f }
-                            if(sun!=null) {
+                            if(hourly && Feature.SUN_ROW in f) CursorContent {
+                                val sun=slots.getOrNull(cursor.value.coerceAtLeast(0))?.w?.sun ?: return@CursorContent
                                 val clock=DateTimeFormatter.ofPattern("HH:mm")
                                 Text("☀ ${sun.rise?.format(clock) ?: "—"}–${sun.set?.format(clock) ?: "—"} · "+
                                     (sun.minutes?.let { n -> "${n/60} ч ${n%60} мин" } ?: "—"),
                                     Modifier.padding(horizontal=9.dp,vertical=4.dp),fontSize=13.sp)
                             }
                             if(wide) Row(verticalAlignment=Alignment.CenterVertically) {
+                                val current=current()
                                 Text("${current.w.format("dd.MM HH:mm")}  ·  ${units.reading(metric,current)}",
                                     Modifier.weight(1f),color=colors.primary)
                                 TextButton({leaveWide=true}) { Text("Свернуть") }
                             }
                             plots.forEachIndexed { i,m ->
-                                if(i!=0) {
-                                    HorizontalDivider()
-                                    Text("${if(m==Metric.TEMP) "Температура" else m.label}   ${units.reading(m,current)}",
-                                        Modifier.padding(8.dp),color=colors.primary,fontSize=14.sp)
-                                }
-                                if(m==Metric.TEMP && Feature.FEELS in f)
-                                    Text("┄ Ощущается  ${units.temp(current.w.feels).deg()}"+if(current.day) " / ${units.temp(current.feelsNight).deg()}" else "",
-                                        Modifier.padding(start=9.dp),color=palette.gust,fontSize=13.sp)
-                                if(m==Metric.TEMP && band.isNotEmpty()) {
-                                    val b=band[focus]
-                                    Text("Модели · "+listOfNotNull(b.main?.label(),b.night?.let { "ночь ${it.label()}" })
-                                        .joinToString(" · ").ifEmpty { "нужно два прогноза" },Modifier.padding(horizontal=9.dp),fontSize=13.sp)
-                                }
-                                if(m==Metric.TEMP && showPrevious) {
-                                    val caption=if(old==null) "Предыдущий прогноз · обновите ${base.label}" else {
-                                        val stamp=Instant.ofEpochMilli(old.stamp).atZone(data.now.time.zone)
-                                            .format(DateTimeFormatter.ofPattern("dd.MM HH:mm"))
-                                        val reading=previous.getOrNull(focus)?.let { units.reading(m,it) } ?: "—"
-                                        "┈ ${base.label} ранее · $stamp · $reading"
+                                CursorContent {
+                                    val focus=cursor.value.coerceAtLeast(0)
+                                    if(i!=0) {
+                                        HorizontalDivider()
+                                        Text("${if(m==Metric.TEMP) "Температура" else m.label}   ${units.reading(m,current())}",
+                                            Modifier.padding(8.dp),color=colors.primary,fontSize=14.sp)
                                     }
-                                    Text(caption,Modifier.padding(horizontal=9.dp),color=colors.onSurfaceVariant,fontSize=12.sp,lineHeight=16.sp)
+                                    if(m==Metric.TEMP && Feature.FEELS in f) {
+                                        val current=current()
+                                        Text("┄ Ощущается  ${units.temp(current.w.feels).deg()}"+if(current.day) " / ${units.temp(current.feelsNight).deg()}" else "",
+                                            Modifier.padding(start=9.dp),color=palette.gust,fontSize=13.sp)
+                                    }
+                                    if(m==Metric.TEMP && band.isNotEmpty()) {
+                                        val b=band[focus]
+                                        Text("Модели · "+listOfNotNull(b.main?.label(),b.night?.let { "ночь ${it.label()}" })
+                                            .joinToString(" · ").ifEmpty { "нужно два прогноза" },Modifier.padding(horizontal=9.dp),fontSize=13.sp)
+                                    }
+                                    if(m==Metric.TEMP && showPrevious) {
+                                        val caption=if(old==null) "Предыдущий прогноз · обновите ${base.label}" else {
+                                            val stamp=remember(old.stamp,data.now.time.zone) {
+                                                Instant.ofEpochMilli(old.stamp).atZone(data.now.time.zone)
+                                                    .format(DateTimeFormatter.ofPattern("dd.MM HH:mm"))
+                                            }
+                                            val reading=previous.getOrNull(focus)?.let { units.reading(m,it) } ?: "—"
+                                            "┈ ${base.label} ранее · $stamp · $reading"
+                                        }
+                                        Text(caption,Modifier.padding(horizontal=9.dp),color=colors.onSurfaceVariant,fontSize=12.sp,lineHeight=16.sp)
+                                    }
+                                    if(m==Metric.TEMP && marks.isNotEmpty()) MarkLegend(slots[focus],marks[focus],units,dark)
+                                    if(m==Metric.CHANGE && revised.isNotEmpty()) Text("${base.label} · наибольший разброс версий за один час: ${units.reading(m,revised[focus])}",
+                                        Modifier.padding(horizontal=9.dp),fontSize=13.sp)
+                                    if(i==0 && lines.isNotEmpty() && slots.isNotEmpty()) LayerLegend(lines,slots[focus],units)
                                 }
-                                if(m==Metric.TEMP && marks.isNotEmpty()) MarkLegend(slots[focus],marks[focus],units,dark)
-                                if(m==Metric.CHANGE && revised.isNotEmpty()) Text("${base.label} · наибольший разброс версий за один час: ${units.reading(m,revised[focus])}",
-                                    Modifier.padding(horizontal=9.dp),fontSize=13.sp)
-                                if(i==0 && slots.isNotEmpty()) LayerLegend(lines,slots[focus],units)
-                                Plot(if(m==Metric.CHANGE) revised else slots,index,opt,m,colors.onSurface,colors.onSurfaceVariant,palette.main,(expanded || wide) && !settings,
+                                Plot(if(m==Metric.CHANGE) revised else slots,cursor,opt,m,colors.onSurface,colors.onSurfaceVariant,palette.main,(expanded || wide) && !settings,
                                     if(m==Metric.CHANGE || (m==Metric.MOON || m==Metric.LIGHT) && !past) emptyList() else overlay,layerColor,
-                                    if(!settings && !model.loading && !model.demoMode && scroll.value==0 && !wide)
+                                    if(!settings && !model.loading && !model.demoMode && atTop && !wide)
                                         ({ model.refresh() }) else null,f,hourly,small=i>0,band=band,sources=sources,
                                     layers=if(i==0) lines else emptyList(),
                                     previous=if(m==Metric.TEMP) previous else emptyList(),
                                     marks=if(m==Metric.TEMP) marks else emptyList(),
                                     openDay=if(!settings && !hourly) ({ pos ->
-                                        dayKey=slots[pos].id()
+                                        dayKey=keys[pos]
                                         eachHour=false
                                         selection=""
                                         history=false
@@ -460,7 +490,7 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                                             periods.getOrNull(periods.indexOf(period)+direction)?.let { setPeriod(it) }
                                         }
                                     }) else null) {
-                                    if(settings) previewSelection=slots[it].id() else selection=slots[it].id()
+                                    if(settings) previewSelection=keys[it] else selection=keys[it]
                                 }
                             }
                             if(!settings && slots.isNotEmpty()) {
@@ -477,7 +507,7 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                                     } } -> "Нет данных"
                                     else -> source.label
                                 }
-                                ChartTools(model,f,metric,past,Metric.TEMP in plots,sources.getOrNull(focus),
+                                ChartTools(model,f,metric,past,Metric.TEMP in plots,sources,cursor,
                                     source,caption,layerColor,graphLayers,toggleFeature={
                                         features=features.copy(enabled=features.enabled.flip(it))
                                         prefs.edit().putString("features",features.encode()).apply()
@@ -487,8 +517,10 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                                     },openOverlay={showOverlay=true},openSources={showSources=true})
                                 if(showOverlay) OverlayDialog(source,model.availableModels(features).filter { it!=base },
                                     {showOverlay=false}) { layer=it }
-                                if(showSources && sources.isNotEmpty()) SourceDialog(sources[focus],slots[focus],base,
-                                    personal,personalMode) { showSources=false }
+                                if(showSources && sources.isNotEmpty()) {
+                                    val focus=cursor.value.coerceAtLeast(0)
+                                    SourceDialog(sources[focus],slots[focus],base,personal,personalMode) { showSources=false }
+                                }
                             }
                         }
                     }
@@ -508,7 +540,7 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                 }
                 if(mapAvailable && !settings && !wide && Feature.MAP in f && f.layers.isNotEmpty() && !model.demoMode)
                     TextButton({ showMap=true }) { Text("Карта погоды") }
-                if(!settings && data!=null && current!=null && !wide) ExtraData(f,model.city,data,current,units,model.demoMode)
+                if(!settings && data!=null && !wide) ExtraData(f,model.city,data,slots,cursor,units,model.demoMode)
                 if(!settings && data!=null && !wide && !model.demoMode && !past) ShareButton(model,data,hourly,units,dark,opt.style.palette)
             }
             if(settings) Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(colors.surface)
@@ -548,7 +580,7 @@ fun WeatherScreen(model: ScreenModel,openWarnings: Boolean=false) {
                 if(accuracyEnabled) AccuracyPanel(model,units,personal,accuracyTab,
                     if(confirm && accuracyTab==1) data?.now else null) { accuracyTab=-1;confirm=false }
             }
-            if(compare) CompareDialog(model,current?.takeUnless { it.w===data?.now },hourly,opt.mode,step,period,units,provider,fixedDay,{compare=false}) {
+            if(compare) CompareDialog(model,slots.getOrNull(cursor.value)?.takeUnless { it.w===data?.now },hourly,opt.mode,step,period,units,provider,fixedDay,{compare=false}) {
                 compare=false
                 if(it!=model.selectedModel || model.data==null) model.refresh(mode=it)
             }
@@ -684,10 +716,12 @@ private fun MetricTabs(tabs:List<Metric>,metric: Metric, degrees: String, choose
 }
 
 @Composable
-internal fun Summary(slot: Slot, index: Int, data: Forecast, count: Int, expanded: Boolean,units: Units,nightColor: Color,
+internal fun Summary(cursor:State<Int>, slots:List<Slot>, data: Forecast, expanded: Boolean,units: Units,nightColor: Color,
             icons:Int,compact:Boolean,site:Point?,toggle: ()->Unit, select: (Int)->Unit) {
+    val index=cursor.value
+    val slot=slots.getOrNull(index) ?: Slot(data.now)
     val w=slot.w
-    val now=index<0 || w==data.now
+    val now=index<0 || w===data.now
     val title = when {
         now -> "Сейчас · ${w.format("HH:mm")}"
         slot.day -> w.format("EEEE, d MMMM").replaceFirstChar { it.uppercase() }
@@ -716,7 +750,7 @@ internal fun Summary(slot: Slot, index: Int, data: Forecast, count: Int, expande
             IconButton({select(index-1)},Modifier.size(36.dp),enabled=index>=0 && !now) {
                 Icon(Icons.Default.KeyboardArrowLeft,"Назад",tint=colors.onSurfaceVariant)
             }
-            IconButton({select(index+1)},Modifier.size(36.dp),enabled=index<count-1) {
+            IconButton({select(index+1)},Modifier.size(36.dp),enabled=index<slots.lastIndex) {
                 Icon(Icons.Default.KeyboardArrowRight,"Вперёд",tint=colors.onSurfaceVariant)
             }
         }

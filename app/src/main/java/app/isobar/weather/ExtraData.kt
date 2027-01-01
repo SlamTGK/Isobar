@@ -5,6 +5,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.*
 import org.json.JSONArray
@@ -111,7 +113,22 @@ private fun <T:Any> Remote(title:String,load:()->T,format:(T)->String) {
 }
 
 @Composable
-fun ExtraData(f:Features,city:City,data:Forecast,current:Slot,u:Units,demo:Boolean) {
+fun ExtraData(f:Features,city:City,data:Forecast,slots:List<Slot>,cursor:State<Int>,u:Units,demo:Boolean) {
+    val last=if(demo) Feature.UV else Feature.QUAKES
+    if(f.enabled.none { it==Feature.TREND || it in Feature.LUNAR..last }) return
+    // Leave network requests and card heights intact while the cards are off screen.
+    // Reconnect to the live cursor as soon as any part enters the scroll viewport.
+    var frozen by remember(cursor) { mutableStateOf<Int?>(null) }
+    Column(Modifier.fillMaxWidth().onGloballyPositioned {
+        if(!it.boundsInWindow().isEmpty) frozen=null
+        else if(frozen==null) frozen=cursor.value
+    },verticalArrangement=Arrangement.spacedBy(7.dp)) {
+        ExtraCards(f,city,data,slots.getOrNull(frozen ?: cursor.value) ?: Slot(data.now),u,demo)
+    }
+}
+
+@Composable
+private fun ExtraCards(f:Features,city:City,data:Forecast,current:Slot,u:Units,demo:Boolean) {
     val w=current.w
     val t=w.time
     val label=w.format("dd.MM HH:mm")

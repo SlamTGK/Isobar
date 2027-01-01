@@ -97,7 +97,7 @@ private fun ToolIcon(tool:Tool,tint:Color) {
 
 @Composable
 internal fun ChartTools(model:ScreenModel,features:Features,metric:Metric,past:Boolean,showTemperature:Boolean,
-                        sources:ThermalSource?,source:ForecastModel?,overlayCaption:String?,overlayColor:Color,
+                        sources:List<ThermalSource>,cursor:State<Int>,source:ForecastModel?,overlayCaption:String?,overlayColor:Color,
                         layers:List<GraphLayer>,
                         toggleFeature:(Feature)->Unit,setLayers:(List<GraphLayer>)->Unit,
                         openOverlay:()->Unit,openSources:()->Unit) {
@@ -158,8 +158,12 @@ internal fun ChartTools(model:ScreenModel,features:Features,metric:Metric,past:B
             "Линии и отметки графика",layers.isNotEmpty() || marked) { menu=Tool.LAYERS }
         if(live) ButtonItem(Tool.MODEL,"Модель","Основная модель: ${base.label}",enabled=!model.loading) { menu=Tool.MODEL }
         if(overlayCaption!=null) ButtonItem(Tool.OVERLAY,overlayCaption,"Наложить прогноз",source!=null,action=openOverlay)
-        if(sources!=null) ButtonItem(Tool.SOURCE,sources.models.sourceTitle(),
-            "Источники температуры: ${sources.models.sourceTitle()}",action=openSources)
+        if(sources.isNotEmpty()) {
+            val name by remember(sources,cursor) {
+                derivedStateOf(structuralEqualityPolicy()) { sources[cursor.value.coerceAtLeast(0)].models.sourceTitle() }
+            }
+            ButtonItem(Tool.SOURCE,name,"Источники температуры: $name",action=openSources)
+        }
     }
     if(menu==Tool.LAYERS) {
         var tab by remember { mutableIntStateOf(0) }

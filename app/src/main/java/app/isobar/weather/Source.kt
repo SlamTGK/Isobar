@@ -97,6 +97,26 @@ interface WeatherSource {
     fun decode(raw: String): Forecast
 }
 
+// The overlay, short forecast extension and model comparison may request the same
+// run concurrently. Only share in-flight work; subsequent refreshes remain explicit.
+internal class ForecastDownloads(private val scope:CoroutineScope,private val source:WeatherSource) {
+    private val active=mutableMapOf<Pair<String,ForecastModel>,Deferred<Report>>()
+
+    suspend fun get(place:City,mode:ForecastModel):Report {
+        val key=place.key to mode
+        val task=synchronized(active) {
+            active[key]?.takeUnless { it.isCompleted } ?: scope.async(Dispatchers.IO,start=CoroutineStart.LAZY) {
+                val raw=source.fetch(place,mode)
+                Report(raw,source.decode(raw),System.currentTimeMillis())
+            }.also { job ->
+                active[key]=job
+                job.invokeOnCompletion { synchronized(active) { active.remove(key,job) } }
+            }
+        }
+        return task.await()
+    }
+}
+
 object OpenMeteo : WeatherSource {
     internal fun get(url: String): String {
         val connection = URL(url).openConnection() as HttpURLConnection
@@ -171,6 +191,7 @@ object OpenMeteo : WeatherSource {
 class ScreenModel(app: Application) : AndroidViewModel(app) {
     val prefs = app.getSharedPreferences("weather", 0)
     val source: WeatherSource = OpenMeteo
+    private val downloads=ForecastDownloads(viewModelScope,source)
     var city by mutableStateOf(prefs.place().copy(region=prefs.getString("region",null).orEmpty()))
         private set
     var favorites by mutableStateOf(runCatching {
@@ -292,12 +313,6 @@ class ScreenModel(app: Application) : AndroidViewModel(app) {
         prefs.all.cachedReport(suffix,existing,source::decode)
     }
 
-    private suspend fun download(place: City,mode: ForecastModel): Report = withContext(Dispatchers.IO) {
-        val raw=source.fetch(place,mode)
-        val forecast=source.decode(raw)
-        Report(raw,forecast,System.currentTimeMillis())
-    }
-
     suspend fun overlay(mode: ForecastModel): Forecast? {
         val place=city
         val saved=cached(mode.suffix(place),reports[mode])
@@ -306,7 +321,7 @@ class ScreenModel(app: Application) : AndroidViewModel(app) {
             if(saved.stamp>(reports[mode]?.stamp ?: 0)) reports=reports+(mode to saved)
             return saved.forecast
         }
-        val report=try { download(place,mode) }
+        val report=try { downloads.get(place,mode) }
             catch(e: CancellationException) { throw e }
             catch(_: Exception) { return null }
         if(city.key!=place.key) return null
@@ -321,10 +336,11 @@ class ScreenModel(app: Application) : AndroidViewModel(app) {
         comparisonJob=viewModelScope.launch {
             try {
                 val target=data?.now?.time?.toInstant()
+                val models=availableModels()
                 val sync=force || target==null || epoch()-target.epochSecond>=900 ||
-                    reports.filterKeys { it in availableModels() }.values.any { it.forecast.now.time.toInstant()!=target || !it.fresh() }
+                    reports.any { (mode,r) -> mode in models && (r.forecast.now.time.toInstant()!=target || !r.fresh()) }
                 coroutineScope {
-                    availableModels().forEach { mode ->
+                    models.forEach { mode ->
                         launch load@{
                             val best=listOfNotNull(reports[mode],Journal.get(getApplication()).cached(place,mode)).maxByOrNull { it.stamp }
                             val saved=cached(if(mode==selectedModel) "" else mode.suffix(place),best)
@@ -336,7 +352,7 @@ class ScreenModel(app: Application) : AndroidViewModel(app) {
                             // main forecast a second time just because other models are out of sync.
                             if (saved?.fresh()==true && saved.forecast.now.time.toInstant()==target &&
                                 (!sync || (!force && mode==selectedModel && System.currentTimeMillis()-saved.stamp<60000))) return@load
-                            val report=try { download(place,mode) }
+                            val report=try { downloads.get(place,mode) }
                                 catch (e: CancellationException) { throw e }
                                 catch (_: Exception) { return@load }
                             if (mode==selectedModel) display(place,report,mode)
@@ -375,7 +391,7 @@ class ScreenModel(app: Application) : AndroidViewModel(app) {
                         if (saved.forecast.now.sun!=null && saved.raw.contains("\"snow_depth\"") && saved.fresh()) return@launch
                     }
                 }
-                display(place,download(place,mode),mode)
+                display(place,downloads.get(place,mode),mode)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

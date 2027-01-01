@@ -5,6 +5,38 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ForecastTest {
+    @Test fun dailyComparisonRespectsLayoutAndReusesTheSameAggregation() {
+        val daily=f.timeline(false,Mode.DOUBLE,1,15)
+        for(mode in Mode.entries) {
+            val visible=f.timeline(false,mode,1,7).filter { it.day }
+            for(day in daily) {
+                assertSame(visible.find(day::sameInterval),f.match(day,false,mode,1,7))
+                assertNull(f.match(day,true,mode,1,7))
+            }
+        }
+        val newer=f.copy(hours=hours.map { it.copy(temp=42.0) })
+        assertEquals(42.0,newer.match(daily.first(),false,Mode.DOUBLE,1,7)?.w?.temp)
+    }
+
+    @Test fun fixedDayKeepsTheSelectedHourInsideItsNewInterval() {
+        val date=start.toLocalDate()
+        val single=f.hoursOn(date,1)
+        val wider=f.hoursOn(date,3)
+        val keys=wider.map { it.selectionKey() }
+        for(i in single.indices) {
+            assertEquals(i/3,wider.selectedColumn(keys,single[i].selectionKey(),f.now,true))
+        }
+        assertEquals(0,wider.selectedColumn(keys,"",f.now,true))
+        assertEquals(-1,wider.selectedColumn(keys,"",f.now,false))
+        assertEquals(-1,emptyList<Slot>().selectedColumn(emptyList(),"",f.now,true))
+    }
+
+    @Test fun hourlyReadingEqualToCurrentWeatherIsStillAnInterval() {
+        val slot=Slot(f.now.copy())
+        assertEquals(-1,listOf(slot).selectedColumn(listOf(slot.selectionKey()),"",f.now,false))
+        assertEquals(0,listOf(Slot(f.now)).selectedColumn(listOf(slot.selectionKey()),"",f.now,false))
+    }
+
     @Test fun comparisonMatchesDateAcrossLayouts() {
         val day=f.timeline(false,Mode.MIX,2,7).last()
         assertEquals(day,f.match(day,false,Mode.DOUBLE,2,7))

@@ -93,19 +93,38 @@ internal fun Slot.lightSections():List<LightSection> {
 
 internal fun Slot.hourTick()=w.format(if(w.time.minute==0) "HH" else "HH:mm")
 
-// The key owns the label; its value is the position in column units, including half steps.
-internal fun List<Slot>.temperatureLabels(values:List<Int?>,selected:Int):Map<Int,Float> = buildMap {
-    var start=0
-    while(start<values.size) {
-        val value=values[start]
-        var end=start
-        while(value!=null && end<values.lastIndex && values[end+1]==value &&
-            this@temperatureLabels[end+1].day==this@temperatureLabels[start].day) end++
-        if(value!=null) {
-            val pos=if(selected in start..end) selected.toFloat() else (start+end)/2f
-            put(pos.toInt(),pos)
+internal fun Slot.selectionKey()=if(day) w.time.toLocalDate().toString() else w.time.toInstant().toString()
+
+internal fun List<Slot>.selectedColumn(keys:List<String>,selected:String,now:Weather?,fixedDay:Boolean):Int {
+    val index=if(selected.isEmpty()) indexOfFirst { it.w===now } else keys.indexOf(selected)
+    if(index>=0 || !fixedDay || isEmpty()) return index
+    if(selected.isEmpty()) return 0
+    // Keep the selected instant when switching from single hours to wider columns.
+    val instant=runCatching { java.time.Instant.parse(selected).epochSecond }.getOrNull() ?: return 0
+    return indexOfFirst { instant-it.w.time.toEpochSecond() in 0L until it.span*3600L }.coerceAtLeast(0)
+}
+
+// Groups change with the data. The cursor only moves a label within its own group.
+internal class TemperatureLabels(slots:List<Slot>,values:List<Int?>) {
+    private val groups=arrayOfNulls<IntRange>(values.size)
+    init {
+        var start=0
+        while(start<values.size) {
+            val value=values[start]
+            var end=start
+            while(value!=null && end<values.lastIndex && values[end+1]==value &&
+                slots[end+1].day==slots[start].day) end++
+            if(value!=null) {
+                val range=start..end
+                for(i in range) groups[i]=range
+            }
+            start=end+1
         }
-        start=end+1
+    }
+    fun position(i:Int,selected:Int):Float? {
+        val range=groups[i] ?: return null
+        val pos=if(selected in range) selected.toFloat() else (range.first+range.last)/2f
+        return pos.takeIf { it.toInt()==i }
     }
 }
 
