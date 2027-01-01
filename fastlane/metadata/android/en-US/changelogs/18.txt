@@ -1,0 +1,1 @@
+Optional chart haptics, large readings on long press, current time markers and label spacing. Compare model agreement by day and night and explore temperature errors by weather conditions. Faster charts, shared background downloads and optional retries. Improved cache recovery, hour selection and rainfall tracking in fractional-offset time zones.

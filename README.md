@@ -8,7 +8,7 @@
 
 Если включить проверку точности, Изобара сохранит прогноз заранее и позже сопоставит его с замерами метеостанции или вашим дневником. Можно оставить основную модель, попробовать автоматический подбор и увидеть, снизилась ли ошибка на тех же часах.
 
-**[Скачать APK](https://github.com/SlamTGK/Isobar/releases/latest)** · [Что нового в 1.5](docs/changes-1.5.md) · [Справка](docs/help/README.md) · [4PDA](https://4pda.to/forum/index.php?showtopic=1132625)
+**[Скачать APK](https://github.com/SlamTGK/Isobar/releases/latest)** · [Что нового в 1.6](docs/changes-1.6.md) · [Справка](docs/help/README.md) · [4PDA](https://4pda.to/forum/index.php?showtopic=1132625)
 
 Android 8.0+ · без рекламы и регистрации · [открытый исходный код (MIT)](LICENSE)
 
