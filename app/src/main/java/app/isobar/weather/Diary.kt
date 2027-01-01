@@ -31,6 +31,7 @@ internal fun Point.validNote(now:Long)=id=="#" && t in 1..now && lead==0 &&
     (wind==null || wind in 0.0..150.0) && (flags==null || flags in 0..15) &&
     (gust==null || gust in 0.0..150.0) && suggested in 0..3 &&
     (!fullHour || rain!=null && suggested and 2==0) &&
+    (rainEnd==null || fullHour && rainEnd in t-3599..t && rainEnd>0) &&
     (mm==null || fullHour && mm in 0.0..2000.0 && (mm>0)==(rain!=0)) &&
     chance==null && km==null && listOfNotNull(temp,sky,rain,wind,flags,gust).isNotEmpty()
 
@@ -56,8 +57,10 @@ internal fun Diary(model:ScreenModel,db:Journal,city:City,rows:List<Point>,zone:
     val save=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if(uri!=null) runIO {
             val list=JSONArray()
-            db.read(city,notes=-1).forEach { list.put("${it.t}|${it.encode()}") }
-            val bytes=JSONObject().put("isobarDiary",2).put("city",city.key).put("notes",list).toString().toByteArray()
+            val saved=db.read(city,notes=-1)
+            saved.forEach { list.put("${it.t}|${it.encode()}") }
+            val version=if(saved.any { it.rainEnd!=null }) 3 else 2
+            val bytes=JSONObject().put("isobarDiary",version).put("city",city.key).put("notes",list).toString().toByteArray()
             require(bytes.size<=4194304)
             requireNotNull(resolver.openOutputStream(uri,"wt")).use { it.write(bytes) }
             "Дневник сохранён"
@@ -78,7 +81,7 @@ internal fun Diary(model:ScreenModel,db:Journal,city:City,rows:List<Point>,zone:
                     }
                     require(n<bytes.size)
                     val json=JSONObject(String(bytes,0,n,Charsets.UTF_8))
-                    require(json.getInt("isobarDiary") in 1..2 && json.getString("city")==city.key)
+                    require(json.getInt("isobarDiary") in 1..3 && json.getString("city")==city.key)
                     val list=json.getJSONArray("notes")
                     List(list.length()) { i ->
                         val s=list.getString(i)
@@ -108,16 +111,18 @@ internal fun Diary(model:ScreenModel,db:Journal,city:City,rows:List<Point>,zone:
             Explain("Как отметить осадки","Если сейчас сухо, выберите «Нет осадков». Если вы наблюдали весь прошлый час, включите пункт под значками. Например, в 14:20 это интервал 13:00–14:00. Количество в мм нужно только для проверки суммы и вероятности. Оставьте его пустым, если осадкомера нет.")
         }
         WeatherChoices(model.data?.now,rains,listOf(null,51,63,73,85,67,99,80),note.rain) {
-            note=note.copy(rain=it,strength=null,suggested=note.suggested and 1,fullHour=it!=null && note.fullHour)
+            note=note.copy(rain=it,strength=null,suggested=note.suggested and 1,fullHour=it!=null && note.fullHour,
+                rainEnd=if(it==null) null else note.rainEnd)
             amount=""
         }
         if(note.rain!=null && note.suggested and 2==0) {
             Toggle("Осадки за весь прошедший час",note.fullHour) {
-                note=note.copy(fullHour=it)
+                val end=if(it) model.data?.hourAtOrBefore(note.t) else null
+                note=note.copy(fullHour=it,rainEnd=end?.takeIf { time -> time%3600!=0L })
                 amount=""
             }
             if(note.fullHour) {
-                val end=note.t/3600*3600
+                val end=note.completedHour
                 Text("${(end-3600).local(zone)} — ${end.local(zone)} · только осадки. Количество укажите по осадкомеру.",fontSize=13.sp)
                 OutlinedTextField(amount,{amount=it},label={Text("Измерено, мм · необязательно")},singleLine=true)
             } else Text("Отметка «Сейчас» не подтверждает сухую погоду за весь час.",fontSize=13.sp)

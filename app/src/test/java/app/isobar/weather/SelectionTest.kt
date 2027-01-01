@@ -66,6 +66,44 @@ class SelectionTest {
         assertTrue(rank(listOf(wet.copy(suggested=2))).isEmpty())
         assertNull(Facts(listOf(wet),Field.CHANCE,now).at(now,now-86400))
     }
+    @Test fun precipitationUsesForecastIntervalsAndKeepsTheOriginalDiaryHour() {
+        for(offset in listOf(900L,1800L,2700L)) {
+            val end=now+offset
+            val time=end+300
+            val note=Point("#",time,rain=2,mm=1.2,fullHour=true,rainEnd=end,temp=7.0)
+            assertTrue(note.validNote(time))
+            assertEquals(note,Point.decode("#",time,0,time,note.encode()))
+            validateHistoryRow(0,listOf("1,2","#","$time","0","$time",note.encode()),time)
+            assertFalse(note.copy(rainEnd=time+1).validNote(time))
+            assertFalse(note.copy(rainEnd=time-3600).validNote(time))
+            assertFalse(note.copy(fullHour=false,mm=null).validNote(time))
+            val totals=Facts(listOf(note),Field.AMOUNT,time)
+            assertNull(totals.at(now,now-86400))
+            assertEquals(note,totals.at(end,end-3600))
+            assertNull(totals.at(end,end-3599))
+            assertEquals(note,Facts(listOf(note),Field.TEMP,time).at(time,time-1))
+            val old=note.copy(rainEnd=null)
+            assertEquals(12,old.encode().split('|').size)
+            val legacy=Facts(listOf(old),Field.RAIN,time)
+            assertNull(legacy.at(end,now-86400))
+            assertEquals(old,legacy.at(now,now-86400))
+        }
+    }
+    @Test fun precipitationObservationsFollowEachForecastGrid() {
+        val end=now+1800
+        val wet=Point("#",end-60,rain=3)
+        val facts=Facts(listOf(wet),Field.RAIN,now+3600)
+        assertEquals(wet,facts.at(end,now-86400))
+        assertEquals(wet,facts.at(now+3600,now-86400))
+        assertNull(facts.at(now,now-86400))
+        assertNull(Facts(listOf(wet),Field.AMOUNT,end).at(end,now-86400))
+        val station=Point("@ABCD",end-900,rain=7,mm=2.0,fullHour=true)
+        val outside=station.copy(t=end+901,mm=3.0)
+        val sums=Facts(listOf(station,outside),Field.AMOUNT,now+3600)
+        assertEquals(station,sums.at(end,now-86400))
+        assertNull(sums.at(end,station.t-3599))
+        assertNull(Facts(listOf(outside),Field.AMOUNT,now+3600).at(end,now-86400))
+    }
     @Test fun currentAndNearTermHaveSeparateLeads() {
         assertEquals(listOf(0,1,1,3,3,6,6), (0L..6L).map { ratingLead(it*3600) })
     }

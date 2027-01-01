@@ -18,6 +18,8 @@ data class Weather(
 ) {
     val pressureMm: Int? get() = pressureHpa?.let { (it * 0.75006168).roundToInt() }
 }
+internal fun hourFloor(t:Long,anchor:Long)=t-Math.floorMod(t-anchor,3600L)
+
 data class Forecast(val now: Weather, val hours: List<Weather>) {
     // Absolute timestamps keep the two occurrences of a repeated local hour distinct.
     internal val byTime by lazy { hours.associateBy { it.time.toEpochSecond() } }
@@ -28,7 +30,7 @@ data class Forecast(val now: Weather, val hours: List<Weather>) {
     // The provider's hourly grid need not start on the hour in UTC.
     internal fun hourAtOrBefore(t:Long):Long {
         val anchor=hours.firstOrNull()?.time?.toEpochSecond() ?: 0L
-        return t-Math.floorMod(t-anchor,3600L)
+        return hourFloor(t,anchor)
     }
 
     internal fun leadTime(issued:Long,lead:Int)=hourAtOrBefore(issued+3599)+lead*3600L

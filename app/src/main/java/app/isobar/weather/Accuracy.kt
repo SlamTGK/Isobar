@@ -19,19 +19,27 @@ internal data class Point(val id:String,val t:Long,val lead:Int=0,val issued:Lon
     val temp:Double?=null,val sky:Int?=null,val rain:Int?=null,val strength:Int?=null,
     val flags:Int?=null,val wind:Double?=null,val chance:Int?=null,val km:Double?=null,
     val mm:Double?=null,val fullHour:Boolean=false,val suggested:Int=0,val gust:Double?=null,
-    val instantRain:Int?=null,val instantLevel:Int?=null,val stationName:String?=null) {
+    val instantRain:Int?=null,val instantLevel:Int?=null,val stationName:String?=null,
+    val rainEnd:Long?=null) {
+    // Earlier diaries explicitly showed a UTC-aligned interval. Keep that interval
+    // when editing or importing them, even if the provider uses a different grid.
+    val completedHour get()=rainEnd ?: t/3600*3600
     fun encode()=listOf(temp,sky,rain,strength,flags,wind,chance,km,mm,if(fullHour) 1 else 0,suggested,gust)
-        .joinToString("|"){it?.toString().orEmpty()} + if(!id.startsWith("@")) "" else
-            "|${instantRain ?: ""}|${instantLevel ?: ""}|${stationName.orEmpty().replace('|',' ')}"
+        .joinToString("|"){it?.toString().orEmpty()} + when {
+            id.startsWith("@") -> "|${instantRain ?: ""}|${instantLevel ?: ""}|${stationName.orEmpty().replace('|',' ')}"
+            id=="#" && rainEnd!=null -> "|$rainEnd"
+            else -> ""
+        }
     companion object {
         fun decode(id:String,t:Long,lead:Int,issued:Long,v:String):Point {
             val a=v.split('|')
-            require(a.size==8 || a.size==12 || a.size==15 && id.startsWith("@"))
+            require(a.size==8 || a.size==12 || a.size==15 && id.startsWith("@") || a.size==13 && id=="#")
             fun number(i:Int)=a.getOrNull(i)?.takeIf { it.isNotEmpty() }?.toDouble()?.also { require(it.isFinite()) }
             fun int(i:Int)=a.getOrNull(i)?.takeIf { it.isNotEmpty() }?.toInt()
             require(int(9) in listOf(null,0,1))
             return Point(id,t,lead,issued,number(0),int(1),int(2),int(3),int(4),number(5),int(6),number(7),
-                number(8),int(9)==1,int(10) ?: 0,number(11),int(12),int(13),a.getOrNull(14)?.ifBlank { null })
+                number(8),int(9)==1,int(10) ?: 0,number(11),if(a.size==15) int(12) else null,int(13),
+                a.getOrNull(14)?.ifBlank { null },if(a.size==13) a[12].toLong() else null)
         }
     }
 }
@@ -147,21 +155,35 @@ internal class Facts(observations:List<Point>,val field:Field,val now:Long,val c
             (!field.precip || if(current) !o.fullHour else o.fullHour || (o.rain ?: 0)>0 && field!=Field.CHANCE && field!=Field.AMOUNT)
     }.sortedBy { it.t }
     private val tolerance=if(obs.firstOrNull()?.id=="#") 1800L else 900L
-    private val totals=if(!interval) emptyMap() else obs.groupBy {
-        when {
-            it.id.startsWith("@") -> (it.t+1800)/3600*3600
-            it.fullHour -> it.t/3600*3600
-            else -> (it.t+3599)/3600*3600
-        }
-    }.mapValues { (_,list) ->
-        // Use positive evidence for occurrence; a measured total controls amount/probability.
-        list.maxWith(compareBy<Point> { field==Field.RAIN && it.rain!=0 }.thenBy { it.fullHour }
-            .thenBy { it.strength ?: 0 }.thenBy { it.t })
+    private val totals=mutableMapOf<Long,Map<Long,Point>>()
+    private fun totalAt(t:Long):Point? {
+        val offset=Math.floorMod(t,3600L)
+        return totals.getOrPut(offset) {
+            // A station total may be reported up to 15 minutes off the forecast
+            // grid. A positive instantaneous note belongs to the hour ending next.
+            val priority=compareBy<Point> { field==Field.RAIN && it.rain!=0 }.thenBy { it.fullHour }
+                .thenBy { it.strength ?: 0 }.thenBy { it.t }
+            buildMap {
+                for(p in obs) {
+                    val end=when {
+                        p.id.startsWith("@") -> {
+                            val nearest=hourFloor(p.t+1800,offset)
+                            if(!p.fullHour || abs(p.t-nearest)>900) continue
+                            nearest
+                        }
+                        p.fullHour -> p.completedHour
+                        else -> hourFloor(p.t+3599,offset)
+                    }
+                    val old=get(end)
+                    if(old==null || priority.compare(p,old)>0) put(end,p)
+                }
+            }
+        }[t]
     }
     fun at(t:Long,issued:Long):Point? {
         if(t>now) return null
-        if(interval) return totals[t]?.takeIf {
-            if(it.id.startsWith("@")) it.fullHour && abs(it.t-t)<=900 && issued<=minOf(t,it.t)-3600
+        if(interval) return totalAt(t)?.takeIf {
+            if(it.id.startsWith("@")) issued<=minOf(t,it.t)-3600
             else issued<=t-3600
         }
         if(current) {
